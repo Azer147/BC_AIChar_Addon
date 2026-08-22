@@ -11,10 +11,6 @@ export class GeneralModule extends ModuleBase {
     lastTick: number = 0;
 
     settings: GeneralSettings;
-    aicharBtn: { x: number, y: number, w: number, h: number, label: string } =
-        { x: 955, y: 500, w: 45, h: 45, label: "AIChar" };
-    aicharRemoteBtn: { x: number, y: number, w: number, h: number, label: string } =
-        { x: 90, y: 130, w: 60, h: 60, label: "AIChar" };
 
     constructor() {
         super("GeneralModule", "General", "Manages general settings and behaviors.");
@@ -27,67 +23,6 @@ export class GeneralModule extends ModuleBase {
     }
 
     load(): void {
-        // Draw AIChar button
-        this.hook.push(BC_SDK.hookFunction('ChatRoomTopMenuSync', 0, (args, next) => {
-            next(args);
-
-            if (this.settings.addChatRoomBtn && window.CurrentScreen == "ChatRoom") {
-                DrawButton(this.aicharBtn.x, this.aicharBtn.y, this.aicharBtn.w, this.aicharBtn.h, this.aicharBtn.label, "White", "", "");
-            }
-        }));
-        // Click AIChar button
-        this.hook.push(BC_SDK.hookFunction('ChatRoomClick', 0, (args, next) => {
-            if (this.settings.addChatRoomBtn == true) {
-                if (MouseIn(this.aicharBtn.x, this.aicharBtn.y, this.aicharBtn.w, this.aicharBtn.h)) {
-                    GuiMainView.toggleUi(Player);
-                    return;
-                }
-            }
-            next(args);
-        }));
-        // Draw Remote AIChar button
-        this.hook.push(BC_SDK.hookFunction('InformationSheetRun', 10, (args, next) => {
-            next(args);
-
-            if ((<any>window).bcx?.inBcxSubscreen() || (<any>window).LSCG_REMOTE_WINDOW_OPEN) {
-                return;
-            }
-
-            if (this.settings.addChatRoomBtn && window.CurrentScreen == "InformationSheet") {
-                const C = InformationSheetSelection as OtherCharacter | PlayerCharacter;
-                if (!C.IsPlayer() && C.AIChar) {
-                    DrawButton(this.aicharRemoteBtn.x, this.aicharRemoteBtn.y, this.aicharRemoteBtn.w, this.aicharRemoteBtn.h, this.aicharRemoteBtn.label, "White", "", "");
-                }
-            }
-        }));
-        // Click Remote AIChar button
-        this.hook.push(BC_SDK.hookFunction('InformationSheetClick', 1, (args, next) => {
-            if ((<any>window).bcx?.inBcxSubscreen() || (<any>window).LSCG_REMOTE_WINDOW_OPEN) {
-                next(args);
-                return;
-            }
-
-            if (this.settings.addChatRoomBtn == true) {
-                if (MouseIn(this.aicharRemoteBtn.x, this.aicharRemoteBtn.y, this.aicharRemoteBtn.w, this.aicharRemoteBtn.h)) {
-                    const C = InformationSheetSelection as OtherCharacter | PlayerCharacter;
-                    if (C && C.MemberNumber) {
-                        InformationSheetExit();
-                        if (!C.IsPlayer()) {
-                            GuiMainView.toggleUi(C);
-                            RemoteModule.requestCharacterAICharSettings(C.MemberNumber).then((char: OtherCharacter) => {
-                            }).catch(() => {
-                                //console.warn("AIChar: After requestCharacterAICharSettings: Rejected!");
-                            });
-                        } else {
-                            GuiMainView.toggleUi(Player);
-                        }
-                    }
-                    return;
-                }
-            }
-            next(args);
-        }));
-
         // Register commands for AIChar
         CommandCombine([{
             Tag: 'aichar',

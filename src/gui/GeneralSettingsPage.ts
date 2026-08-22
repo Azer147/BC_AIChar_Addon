@@ -19,12 +19,6 @@ export default class GeneralSettingsPage extends SettingBase {
                 onChange: (new_val) => { this.globalEnable = new_val; }
             },
             {
-                title: 'Add button to open AIChar Window in chat room',
-                type: 'checkbox',
-                value: this.settings.addChatRoomBtn,
-                onChange: (new_val) => { this.settings.addChatRoomBtn = new_val; }
-            },
-            {
                 title: 'Use command /aichar to open AIChar Window',
                 type: 'label',
                 value: null,
