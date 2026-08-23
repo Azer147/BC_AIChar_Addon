@@ -6,9 +6,10 @@ import { GuiRemoteAccessSettingsView } from "./GuiRemoteAccessSettingsView";
 import { isPlayerHaveRemoteAccess } from "@/models/RemoteAccessSettings";
 import { GuiAboutView } from "./GuiAboutView";
 import { GuiGeneralSettingsView } from "./GuiGeneralSettingsView";
+import { GuiAiCharacterSettingsView } from "./GuiAiCharacterSettingsView";
 import StorageManager from "@/utility/StorageManager";
 
-type TabName = "Dashboard" | "General Settings" | "Remote Access Settings" | "About" | "Debug";
+type TabName = "Dashboard" | "AI Character" | "General Settings" | "Remote Access Settings" | "About" | "Debug";
 
 export interface TabConfig {
     render: (parent: HTMLDivElement, C: OtherCharacter | PlayerCharacter) => GuiViewBase | undefined;
@@ -26,6 +27,8 @@ export class GuiMainView {
 
     private static readonly tabRegistry: Record<TabName, TabConfig> = {
         "Dashboard": {render: (parent, C) => { return new GuiDashboardView(parent, C) as GuiViewBase; }},
+        "AI Character": {render: (parent, C) => { return new GuiAiCharacterSettingsView(parent, C) as GuiViewBase; },
+                showCondition: (C) => { return C.IsPlayer()}},
         "General Settings": {render: (parent, C) => { return new GuiGeneralSettingsView(parent, C) as GuiViewBase; }},
         "Remote Access Settings": {render: (parent, C) => { return new GuiRemoteAccessSettingsView(parent, C) as GuiViewBase; },
                 showCondition: (C) => {return (isPlayerHaveRemoteAccess(C, C.AIChar?.RemoteAccessSettings?.remoteAccessSettingsPermission));}},
@@ -104,7 +107,7 @@ export class GuiMainView {
 
         // Check C have Access to tabName (needed in case of update)
         const tab = this.tabRegistry[tabName];
-        if (tab && tab.showCondition && tab.showCondition(C)) {
+        if (tab && (!tab.showCondition || tab.showCondition(C))) {
             this.currentTab = tabName;
         } else {
             this.currentTab = "Dashboard"; // Default to Dashboard else

@@ -4,7 +4,7 @@ export interface GuiFormField {
     label: string;
     description?: string;
 
-    type: "number" | "checkbox" | "select" | "text" | "display-text";
+    type: "number" | "checkbox" | "select" | "text" | "textarea" | "display-text";
 
     // for all except select
     default_value?: number | boolean | string;
@@ -18,6 +18,9 @@ export interface GuiFormField {
 
     // for text
     max_length?: number;
+
+    // for textarea
+    rows?: number;
 
     // optional for checkbox
     // true to make the checkbox padding bigger to align with an input/select on the same row
@@ -82,6 +85,9 @@ export class GuiHelper {
             case "text":
                 const defaultTextValue = typeof field.default_value === "string" ? field.default_value : "";
                 return this.createTextInput(field.html_id, field.label, field.description, defaultTextValue, field.max_length, field.disable ?? false, field.onChange);
+            case "textarea":
+                const defaultTextareaValue = typeof field.default_value === "string" ? field.default_value : "";
+                return this.createTextareaInput(field.html_id, field.label, field.description, defaultTextareaValue, field.max_length, field.disable ?? false, field.onChange, field.rows);
             case "display-text":
                 return this.createTextDisplay(field.html_id, field.label, field.usePrimaryColor);
             default:
@@ -110,6 +116,8 @@ export class GuiHelper {
                 return (elem as HTMLSelectElement).value;
             case "text":
                 return (elem as HTMLInputElement).value;
+            case "textarea":
+                return (elem as HTMLTextAreaElement).value;
             default:
                 console.error(`AIChar: Error: Unsupported field type: ${field.type}`);
                 return null;
@@ -264,6 +272,40 @@ export class GuiHelper {
 
         wrapper.appendChild(label);
         wrapper.appendChild(input);
+        return wrapper;
+    }
+
+    public static createTextareaInput(htmlId: string, labelText: string, description: string | undefined, defaultValue: string, maxLength: number | undefined, disable: boolean, onChange?: (value: string) => void, rows?: number): HTMLDivElement {
+        const wrapper = document.createElement("div");
+        wrapper.className = "aichar-form-group";
+
+        const label = document.createElement("label");
+        label.className = "aichar-form-label";
+        label.innerText = labelText;
+
+        if (description) {
+            label.appendChild(this.createTooltip(description));
+        }
+
+        const textarea = document.createElement("textarea");
+        textarea.id = htmlId;
+        textarea.className = "aichar-form-input";
+        textarea.rows = rows ?? 5;
+        textarea.value = defaultValue;
+        textarea.disabled = disable;
+
+        if (maxLength !== undefined) {
+            textarea.maxLength = maxLength;
+        }
+
+        if (!disable && onChange) {
+            textarea.addEventListener("change", () => {
+                onChange(textarea.value)
+            });
+        }
+
+        wrapper.appendChild(label);
+        wrapper.appendChild(textarea);
         return wrapper;
     }
 

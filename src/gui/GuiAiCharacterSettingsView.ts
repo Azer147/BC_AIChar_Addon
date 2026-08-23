@@ -1,0 +1,216 @@
+import { GuiHelper, GuiFormField } from "./GuiHelper";
+import GuiViewBase from "./GuiViewBase";
+import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/CharacterWrapper";
+import { AiCharacterSettings, AiCharacterPersona } from "@/models/AiCharacterSettings";
+
+export class GuiAiCharacterSettingsView extends GuiViewBase {
+    private shouldSaveSetting: boolean = false;
+    private settings!: AiCharacterSettings;
+    private charactersSectionContainer?: HTMLElement;
+    // Which persona is shown/edited on this page - independent from settings.activeCharacterId (set in General Settings).
+    private editingCharacterId!: string;
+
+    private INFO_TEXT = `
+        Connects this character to an AI model through <strong>OpenRouter</strong> (openrouter.ai). Once enabled, the AI will read chat directed at the character (whispers, or messages mentioning the character's name) and reply in character.<br>
+        <br>
+        - <strong>Characters:</strong> Save multiple personas, each with their own prompt describing who the AI should roleplay as and how it should behave. They share the same API Key and Model.<br>
+        - Enabling the AI, the API Key/Model, and picking which character is active is done from <strong>General Settings</strong>.<br>
+    `;
+
+    private STRINGS = {
+        PAGE_TITLE: "AI Character",
+        INFO_TITLE: "How This Works",
+        CHARACTERS_TITLE: "Characters",
+        SELECT_CHARACTER_LABEL: "Select Character",
+        CHARACTER_NAME_LABEL: "Name",
+        CHARACTER_PROMPT_LABEL: "Character Prompt",
+        CHARACTER_PROMPT_DESC: "Describe who the AI should roleplay as and how it should behave.",
+        BTN_ADD_CHARACTER: "Add Character",
+        BTN_REMOVE_CHARACTER: "Remove Character",
+        CONFIRM_REMOVE_CHARACTER_TITLE: "Remove Character?",
+        CONFIRM_REMOVE_CHARACTER_DESC: "This will permanently delete this character's saved prompt.",
+        ERROR_LAST_CHARACTER_TITLE: "Cannot Remove",
+        ERROR_LAST_CHARACTER_DESC: "At least one character must remain.",
+    };
+
+    constructor(parent: HTMLDivElement, C: OtherCharacter | PlayerCharacter) {
+        super(parent, C);
+
+        const settings = getCharacterAiCharacterSettings(this.character);
+        if (!settings) {
+            GuiHelper.buildErrorPage(parent);
+            return;
+        }
+        this.settings = settings;
+        this.editingCharacterId = settings.activeCharacterId;
+
+        this.buildPage();
+    }
+
+    public update() {}
+
+    public unload() {
+        if (this.shouldSaveSetting) {
+            saveSettings(this.character);
+        }
+    }
+
+    public buildPage() {
+        GuiHelper.createContentTitle(this.parent, this.STRINGS.PAGE_TITLE, true);
+
+        const form = document.createElement("div");
+        form.style.display = "flex";
+        form.style.flexDirection = "column";
+        form.style.gap = "0.9em";
+
+        const infoSection = GuiHelper.createInfoSection("info", this.STRINGS.INFO_TITLE, this.INFO_TEXT);
+        form.appendChild(infoSection);
+
+        GuiHelper.createContentTitle(form, this.STRINGS.CHARACTERS_TITLE);
+        const charactersSection = document.createElement("div");
+        charactersSection.style.display = "flex";
+        charactersSection.style.flexDirection = "column";
+        charactersSection.style.gap = "0.9em";
+        form.appendChild(charactersSection);
+        this.appendCharactersSection(charactersSection);
+
+        this.parent.appendChild(form);
+    }
+
+    private showErrorDialog(title: string, description: string) {
+        GuiHelper.showDialog(
+            title,
+            description,
+            [
+                {
+                    label: "OK",
+                    onClick: () => {},
+                    isPrimary: true,
+                }
+            ]
+        );
+    }
+
+    private getEditingCharacter(): AiCharacterPersona {
+        return this.settings.characters.find(c => c.id === this.editingCharacterId) ?? this.settings.characters[0];
+    }
+
+    private generatePersonaId(): string {
+        return `persona-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+    }
+
+    private addCharacter() {
+        const persona: AiCharacterPersona = {
+            id: this.generatePersonaId(),
+            name: `Character ${this.settings.characters.length + 1}`,
+            characterPrompt: "",
+        };
+        this.settings.characters.push(persona);
+        this.editingCharacterId = persona.id;
+        this.shouldSaveSetting = true;
+        this.rebuildCharactersSection();
+    }
+
+    private removeCharacter() {
+        if (this.settings.characters.length <= 1) {
+            this.showErrorDialog(this.STRINGS.ERROR_LAST_CHARACTER_TITLE, this.STRINGS.ERROR_LAST_CHARACTER_DESC);
+            return;
+        }
+
+        GuiHelper.showDialog(
+            this.STRINGS.CONFIRM_REMOVE_CHARACTER_TITLE,
+            this.STRINGS.CONFIRM_REMOVE_CHARACTER_DESC,
+            [
+                {
+                    label: "YES",
+                    isPrimary: true,
+                    onClick: () => {
+                        const removedId = this.editingCharacterId;
+                        const index = this.settings.characters.findIndex(c => c.id === removedId);
+                        if (index !== -1) {
+                            this.settings.characters.splice(index, 1);
+                        }
+                        // If the removed persona was the active one, fall back to whatever remains.
+                        if (this.settings.activeCharacterId === removedId) {
+                            this.settings.activeCharacterId = this.settings.characters[0].id;
+                        }
+                        this.editingCharacterId = this.settings.characters[0].id;
+                        this.shouldSaveSetting = true;
+                        this.rebuildCharactersSection();
+                    },
+                },
+                {
+                    label: "NO",
+                    isPrimary: false,
+                    onClick: () => {},
+                }
+            ]
+        );
+    }
+
+    private rebuildCharactersSection() {
+        if (!this.charactersSectionContainer) return;
+        this.charactersSectionContainer.innerHTML = "";
+        this.appendCharactersSection(this.charactersSectionContainer);
+    }
+
+    private appendCharactersSection(container: HTMLElement): void {
+        this.charactersSectionContainer = container;
+
+        const editingCharacter = this.getEditingCharacter();
+
+        const FIELD_SELECT: GuiFormField = {
+            html_id: "aichar-ai-select-character",
+            label: this.STRINGS.SELECT_CHARACTER_LABEL,
+            type: "select",
+            default_value: editingCharacter.id,
+            options: this.settings.characters.map(c => ({ value: c.id, label: c.name })),
+            onChange: (value: string) => {
+                this.editingCharacterId = value;
+                this.rebuildCharactersSection();
+            }
+        };
+        container.appendChild(GuiHelper.createFormField(FIELD_SELECT));
+
+        const FIELD_NAME: GuiFormField = {
+            html_id: "aichar-ai-character-name",
+            label: this.STRINGS.CHARACTER_NAME_LABEL,
+            type: "text",
+            default_value: editingCharacter.name,
+            onChange: (value: string) => {
+                editingCharacter.name = value.trim() || editingCharacter.name;
+                this.shouldSaveSetting = true;
+                this.rebuildCharactersSection();
+            }
+        };
+        container.appendChild(GuiHelper.createFormField(FIELD_NAME));
+
+        const FIELD_PROMPT: GuiFormField = {
+            html_id: "aichar-ai-character-prompt",
+            label: this.STRINGS.CHARACTER_PROMPT_LABEL,
+            description: this.STRINGS.CHARACTER_PROMPT_DESC,
+            type: "textarea",
+            rows: 20,
+            default_value: editingCharacter.characterPrompt,
+            onChange: (value: string) => {
+                editingCharacter.characterPrompt = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        container.appendChild(GuiHelper.createFormField(FIELD_PROMPT));
+
+        const addBtn = document.createElement("button");
+        addBtn.className = "aichar-main-btn";
+        addBtn.style.flex = "none";
+        addBtn.innerText = this.STRINGS.BTN_ADD_CHARACTER;
+        addBtn.onclick = () => this.addCharacter();
+
+        const removeBtn = document.createElement("button");
+        removeBtn.className = "aichar-action-btn";
+        removeBtn.style.flex = "none";
+        removeBtn.innerText = this.STRINGS.BTN_REMOVE_CHARACTER;
+        removeBtn.onclick = () => this.removeCharacter();
+
+        container.append(addBtn, removeBtn);
+    }
+}

@@ -115,6 +115,10 @@ export const uiStyles = `
         background: var(--aichar-bg-input); color: var(--aichar-text);
         border: 1px solid var(--aichar-border); border-radius: 0.3em;
     }
+    textarea.aichar-form-input {
+        font-family: inherit;
+        resize: vertical;
+    }
     .aichar-dynamic-fields {
         display: flex; flex-direction: column; gap: 0.9em; padding: 0.9em;
         background: var(--aichar-bg-card); border-radius: 0.4em; border: 1px dashed #555;

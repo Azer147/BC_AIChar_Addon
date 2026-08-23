@@ -23,6 +23,16 @@ export function sendActionMessage(message: string): void {
 	});
 }
 
+// Sends a normal (non-hidden) chat message to the room, as if the character typed it.
+export function sendCharacterChat(message: string): void {
+	if (!ServerPlayerIsInChatRoom()) return;
+	ServerSend("ChatRoomChat", {
+		Content: message,
+		Type: "Chat",
+		Target: undefined,
+	});
+}
+
 export interface ChatButton {
 	htmlId: string;
 	label: string;

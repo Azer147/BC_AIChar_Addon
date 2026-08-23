@@ -6,6 +6,7 @@ import StorageManager from "./utility/StorageManager";
 import { uiStyles } from "./gui/GuiStylesCss";
 import { GeneralModule } from "./modules/GeneralModule";
 import { RemoteModule } from "./modules/RemoteModule";
+import { AiCharacterModule } from "./modules/AiCharacterModule";
 
 declare const __AICHAR_VERSION__: string;
 export function getAICharVersion(): string {
@@ -42,6 +43,7 @@ function loadModules() {
     loadStyles();
     ModuleManager.registerModule(new GeneralModule());
     ModuleManager.registerModule(new RemoteModule());
+    ModuleManager.registerModule(new AiCharacterModule());
 }
 
 export function hookFunction(functionName: string, priority: number, callback: PatchHook<any>) {

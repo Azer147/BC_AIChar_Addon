@@ -1,6 +1,7 @@
-import { allInternalfields, CoreSettings, DefaultCoreSettings } from "@/models/CoreSettings";
+import { allInternalfields, CoreSettings, DefaultCoreSettings, PublicCoreSettings } from "@/models/CoreSettings";
 import { GeneralSettings } from "@/models/GeneralSettings";
 import { isCharHaveRemoteAccessOnTarget, RemoteAccessSettings } from "@/models/RemoteAccessSettings";
+import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 import { getAICharVersion } from "..";
 
 export default class StorageManager {
@@ -17,9 +18,13 @@ export default class StorageManager {
     static getRemoteAccessSettings(): RemoteAccessSettings {
         return StorageManager.globalSettings.RemoteAccessSettings;
     }
+    static getAiCharacterSettings(): AiCharacterSettings {
+        return StorageManager.globalSettings.AiCharacterModule;
+    }
 
-    static getPublicSettings(): CoreSettings {
-        const publicSettings: CoreSettings = {
+    // Deliberately excludes AiCharacterModule (API key, model, prompt) - never broadcast that to the room.
+    static getPublicSettings(): PublicCoreSettings {
+        const publicSettings: PublicCoreSettings = {
             Enable: this.getGlobalEnable(),
             Version: getAICharVersion(),
             GeneralModule: this.getGeneralSettings(),

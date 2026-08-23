@@ -2,6 +2,7 @@ import { GeneralSettings } from "@/models/GeneralSettings";
 import StorageManager from "./StorageManager";
 import { RemoteModule } from "@/modules/RemoteModule";
 import { RemoteAccessSettings } from "@/models/RemoteAccessSettings";
+import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 
 /**
  * Wrappers to handle most Character access between PlayerCharacter and OhterCharacter
@@ -19,6 +20,11 @@ export function getCharacterGeneralSettings(C: OtherCharacter | PlayerCharacter)
 export function getCharacterRemoteAccessSettings(C: OtherCharacter | PlayerCharacter): RemoteAccessSettings | undefined {
     if (C.IsPlayer()) return StorageManager.getRemoteAccessSettings();
     if (C.AIChar && C.AIChar.RemoteAccessSettings) return C.AIChar.RemoteAccessSettings;
+    return undefined;
+}
+// Player-only: the AI connection (API key/model/prompt) is never synced to or from other characters.
+export function getCharacterAiCharacterSettings(C: OtherCharacter | PlayerCharacter): AiCharacterSettings | undefined {
+    if (C.IsPlayer()) return StorageManager.getAiCharacterSettings();
     return undefined;
 }
 export function saveSettings(C: OtherCharacter | PlayerCharacter) {
