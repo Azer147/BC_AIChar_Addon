@@ -20,6 +20,12 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
     private STRINGS = {
         PAGE_TITLE: "AI Character",
         INFO_TITLE: "How This Works",
+        AWARENESS_TITLE: "Appearance Awareness",
+        AWARE_OF_ITEMS_LABEL: "AI aware of items on characters",
+        AWARE_OF_CLOTHES_LABEL: "AI aware of characters' clothes",
+        ACTIONS_TITLE: "Allowed Actions",
+        ALLOW_RESTRAIN_LABEL: "AI can restrain other characters",
+        ALLOW_REMOVE_ITEM_LABEL: "AI can remove items from other characters",
         CHARACTERS_TITLE: "Characters",
         SELECT_CHARACTER_LABEL: "Select Character",
         CHARACTER_NAME_LABEL: "Name",
@@ -66,6 +72,12 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         const infoSection = GuiHelper.createInfoSection("info", this.STRINGS.INFO_TITLE, this.INFO_TEXT);
         form.appendChild(infoSection);
 
+        GuiHelper.createContentTitle(form, this.STRINGS.AWARENESS_TITLE);
+        form.appendChild(this.buildAwarenessCard());
+
+        GuiHelper.createContentTitle(form, this.STRINGS.ACTIONS_TITLE);
+        form.appendChild(this.buildActionsCard());
+
         GuiHelper.createContentTitle(form, this.STRINGS.CHARACTERS_TITLE);
         const charactersSection = document.createElement("div");
         charactersSection.style.display = "flex";
@@ -75,6 +87,82 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         this.appendCharactersSection(charactersSection);
 
         this.parent.appendChild(form);
+    }
+
+    private buildAwarenessCard(): HTMLElement {
+        const FIELD_TITLE: GuiFormField = {
+            html_id: "aichar-ai-awareness-title",
+            label: this.STRINGS.AWARENESS_TITLE,
+            type: "display-text",
+            default_value: false
+        };
+        const FIELD_AWARE_ITEMS: GuiFormField = {
+            html_id: "aichar-ai-aware-items",
+            label: this.STRINGS.AWARE_OF_ITEMS_LABEL,
+            type: "checkbox",
+            default_value: this.settings.awareOfItems,
+            onChange: (value: boolean) => {
+                this.settings.awareOfItems = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_AWARE_CLOTHES: GuiFormField = {
+            html_id: "aichar-ai-aware-clothes",
+            label: this.STRINGS.AWARE_OF_CLOTHES_LABEL,
+            type: "checkbox",
+            default_value: this.settings.awareOfClothes,
+            onChange: (value: boolean) => {
+                this.settings.awareOfClothes = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+
+        const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_TITLE, true);
+        const card = featureTuple.card;
+        const content = featureTuple.contentArea;
+
+        content.appendChild(GuiHelper.createFormField(FIELD_AWARE_ITEMS));
+        content.appendChild(GuiHelper.createFormField(FIELD_AWARE_CLOTHES));
+
+        return card;
+    }
+
+    private buildActionsCard(): HTMLElement {
+        const FIELD_TITLE: GuiFormField = {
+            html_id: "aichar-ai-actions-title",
+            label: this.STRINGS.ACTIONS_TITLE,
+            type: "display-text",
+            default_value: false
+        };
+        const FIELD_ALLOW_RESTRAIN: GuiFormField = {
+            html_id: "aichar-ai-allow-restrain",
+            label: this.STRINGS.ALLOW_RESTRAIN_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.restrain,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.restrain = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_ALLOW_REMOVE_ITEM: GuiFormField = {
+            html_id: "aichar-ai-allow-remove-item",
+            label: this.STRINGS.ALLOW_REMOVE_ITEM_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.removeItem,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.removeItem = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+
+        const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_TITLE, true);
+        const card = featureTuple.card;
+        const content = featureTuple.contentArea;
+
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_RESTRAIN));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_REMOVE_ITEM));
+
+        return card;
     }
 
     private showErrorDialog(title: string, description: string) {

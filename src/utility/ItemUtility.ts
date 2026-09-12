@@ -3,7 +3,7 @@ import { CloneAndRandomizeList } from "./utility";
 
 
 	// From AssetGroupItemName
-	const restraintSlotList: AssetGroupItemName[] = [
+	export const restraintSlotList: AssetGroupItemName[] = [
 		'ItemHands', 'ItemArms','ItemBoots','ItemBreast','ItemButt','ItemFeet','ItemHead','ItemHood',
 		'ItemLegs','ItemMouth','ItemMouth2','ItemMouth3','ItemNeck','ItemNeckAccessories','ItemNeckRestraints',
 		'ItemNipples','ItemNipplesPiercings','ItemNose','ItemPelvis','ItemTorso','ItemTorso2','ItemVulva','ItemVulvaPiercings'
@@ -61,6 +61,18 @@ const shockDeviceItemNameList: string[] = [
     "ShockDildo",
     "ShockPlug",
     "ShockClamps",
+];
+
+// Curated subset of EffectName - lets an AI-driven action pick a restraint by intent (e.g. "gag them",
+// "make them chaste") without needing to know which body slot/asset actually produces that effect.
+// Excludes arousal/sex-toy effects (Vibrating, Egged, ...), lock-mechanic flags (UnlockMetalPadlock, ...),
+// and map/VR/script flags - those aren't meaningful "restrain a character" intents.
+export const curatedEffectList: EffectName[] = [
+    "Block", "CuffedArms", "CuffedLegs", "CuffedFeet", "Shackled", "IsChained", "Tethered", "Suspended", "Mounted",
+    "GagLight", "GagNormal", "GagHeavy", "GagTotal",
+    "BlindNormal", "BlindTotal",
+    "DeafNormal", "DeafTotal",
+    "Chaste", "Leash", "CrotchRope",
 ];
 
 // Main function
@@ -205,6 +217,45 @@ export function addRandomRestrain(C: Character, nbToAdd: number, push: boolean, 
         /*else {
             console.log("Slot: " + slot + " is already occupied by item: " + InventoryGet(C, slot)?.Asset.Name);
         }*/
+    }
+
+    if (push) {
+        ChatRoomCharacterUpdate(C);
+    }
+    return addedItemList;
+}
+
+// Per-effect variant of addRandomRestrain(): each entry in effectsList is an independent request,
+// satisfied by equipping (at most) one item somewhere in slotList that has that effect - as opposed to
+// addRandomRestrain()'s effects filter, which just narrows one shared candidate pool for a batch of nbToAdd.
+// This is what lets an AI-driven action say "gag them, and make them chaste" without knowing which slot
+// (ItemMouth vs ItemPelvis) actually achieves each effect.
+export function addRandomRestrainByEffects(C: Character, effectsList: EffectName[], push: boolean, ignoreRequirement: boolean = false, slotList: AssetGroupItemName[] = restraintSlotList): Item[] {
+    const addedItemList: Item[] = [];
+
+    for (const effect of effectsList) {
+        let itemList: Asset[] = [];
+        for (const slot of slotList) {
+            if (InventoryGet(C, slot)) continue;
+            if (!ignoreRequirement && InventoryGroupIsBlocked(C, slot)) continue;
+            itemList = itemList.concat(getItemListByGroup(C, slot, [effect], []));
+        }
+        if (itemList.length === 0) continue; // nothing currently available/free grants this effect
+
+        for (const selectedItem of CloneAndRandomizeList(itemList)) {
+            const selectedSlot = selectedItem.Group.Name as AssetGroupItemName;
+            if (InventoryGet(C, selectedSlot)) continue;
+            if (!ignoreRequirement && InventoryGroupIsBlocked(C, selectedSlot)) continue;
+            if (checkImpossibleOption(C, selectedSlot, selectedItem.Block)) continue;
+
+            let addedItem: Item | null = CharacterAppearanceSetItem(C, selectedSlot, selectedItem, undefined, undefined);
+            addedItem = addedItem ?? InventoryGet(C, selectedSlot);
+            if (addedItem) {
+                randomizeExtendedItem(C, addedItem, [effect]);
+                addedItemList.push(addedItem);
+                break; // this effect is satisfied, move on to the next requested effect
+            }
+        }
     }
 
     if (push) {
@@ -398,6 +449,24 @@ export function checkImpossibleOption(C: Character, itemGroup: AssetGroupItemNam
             }
             return false;
         });
+}
+
+// Removes whatever item currently occupies `group` on C, if any. Refuses to remove a locked item unless
+// the caller (Player) is actually allowed to unlock it - InventoryRemove itself does not check locks, so
+// this is what stops an AI-driven action from bypassing BC's lock enforcement.
+export function removeItemFromGroup(C: Character, group: AssetGroupItemName, push: boolean): Item | undefined {
+    const item = InventoryGet(C, group);
+    if (!item) return undefined;
+
+    if (item.Property?.LockedBy && !DialogCanUnlock(C, item)) {
+        return undefined;
+    }
+
+    InventoryRemove(C, group, false);
+    if (push) {
+        ChatRoomCharacterUpdate(C);
+    }
+    return item;
 }
 
 /*

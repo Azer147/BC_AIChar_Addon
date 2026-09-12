@@ -14,6 +14,15 @@ export interface AiCharacterSettings {
     activeCharacterId: string;
     // Only messages from these players are forwarded to the AI. Empty list = react to everyone.
     allowedPlayers: {memberNumber: number, memberName: string}[];
+    // Opt-in (default off) awareness of what's currently worn/equipped, added to the system prompt.
+    awareOfItems: boolean;
+    awareOfClothes: boolean;
+    // Opt-in (default off) allow-list of action categories the AI may use via tool-calling, on top of
+    // whatever BC's own Item Permissions/Limits/blacklist already allow server-side for the target.
+    allowedActions: {
+        restrain: boolean;
+        removeItem: boolean;
+    };
 }
 
 export const DefaultAiCharacterPersonaId = "dom";
@@ -60,6 +69,12 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
     ],
     activeCharacterId: DefaultAiCharacterPersonaId,
     allowedPlayers: [],
+    awareOfItems: false,
+    awareOfClothes: false,
+    allowedActions: {
+        restrain: false,
+        removeItem: false,
+    },
 }
 
 // The whole AiCharacterModule subtree (API key, model, prompt, enable) must never be settable
