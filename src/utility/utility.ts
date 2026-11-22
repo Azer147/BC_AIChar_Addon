@@ -14,13 +14,18 @@ export enum ChatColor {
     Gray = "#aaaaaa"
 }
 
-export function sendActionMessage(message: string): void {
+export function sendAction(message: string): void {
+	if (!ServerPlayerIsInChatRoom()) return;
 	ServerSend("ChatRoomChat", {
 		Content: "Beep",
 		Type: "Action",
 		Target: undefined,
 		Dictionary: [{ Tag: "Beep", Text: message }]
 	});
+}
+
+export function sendActionMessage(message: string): void {
+	sendAction(message);
 }
 
 // Sends a normal (non-hidden) chat message to the room, as if the character typed it.
@@ -456,5 +461,22 @@ export function checkNicknameValidity(C: Character, nickname: string): string | 
 			return null; // Valid nickname
 	}
 	return null; // Valid nickname
+}
+
+/**
+ * Initiates a browser file download of a text/JSON/markdown file.
+ */
+export function downloadTextFile(filename: string, content: string, mimeType: string = "text/plain"): void {
+	const blob = new Blob([content], { type: mimeType });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = filename;
+	document.body.appendChild(a);
+	a.click();
+	setTimeout(() => {
+		document.body.removeChild(a);
+		URL.revokeObjectURL(url);
+	}, 150);
 }
 

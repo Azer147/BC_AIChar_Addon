@@ -6,8 +6,11 @@
 const OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 export interface OpenRouterChatMessage {
-    role: "user" | "assistant";
-    content: string;
+    role: "system" | "user" | "assistant" | "tool";
+    content?: string | null;
+    tool_calls?: any[];
+    tool_call_id?: string;
+    name?: string;
 }
 
 // OpenAI/OpenRouter-style function tool definition - sent as-is in the request body's `tools` field.
@@ -29,6 +32,7 @@ export interface OpenRouterToolCall {
 export interface OpenRouterCompletionResult {
     content?: string;
     toolCalls?: OpenRouterToolCall[];
+    rawMessage?: any;
     // Full response body (or a network/HTTP-level error description if the request never got that far),
     // kept verbatim/unparsed for debugging - see AiCharacterModule.getLastRawResponse().
     raw: any;
@@ -100,5 +104,5 @@ export async function requestChatCompletion(apiKey: string, model: string, syste
     if (content === undefined && (!toolCalls || toolCalls.length === 0)) {
         console.warn("AIChar: OpenRouter response did not contain a reply or tool call: ", data);
     }
-    return { content, toolCalls, raw: data };
+    return { content, toolCalls, rawMessage: message, raw: data };
 }

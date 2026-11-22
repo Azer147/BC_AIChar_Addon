@@ -1,7 +1,7 @@
 import { allInternalfields, CoreSettings, DefaultCoreSettings, PublicCoreSettings } from "@/models/CoreSettings";
 import { GeneralSettings } from "@/models/GeneralSettings";
 import { isCharHaveRemoteAccessOnTarget, RemoteAccessSettings } from "@/models/RemoteAccessSettings";
-import { AiCharacterSettings } from "@/models/AiCharacterSettings";
+import { AiCharacterSettings, DefaultAiCharacterSettings } from "@/models/AiCharacterSettings";
 import { getAICharVersion } from "..";
 
 export default class StorageManager {
@@ -87,6 +87,18 @@ export default class StorageManager {
         const baseSettings = StorageManager.buildDefaultSettings();
         // using baseSettings as a base object, we apply savedData to it without changing any reference.
         StorageManager.mergeSettings(baseSettings, savedData);
+
+        // Ensure default character personas (such as Tester) exist in the characters list
+        if (Array.isArray(baseSettings.AiCharacterModule?.characters)) {
+            for (const defChar of DefaultAiCharacterSettings.characters) {
+                const existing = baseSettings.AiCharacterModule.characters.find(c => c.id === defChar.id);
+                if (!existing) {
+                    baseSettings.AiCharacterModule.characters.push({ ...defChar });
+                } else if (defChar.id === "tester" && existing.characterPrompt.includes("Tool Interactions Reference")) {
+                    existing.characterPrompt = defChar.characterPrompt;
+                }
+            }
+        }
 
         return baseSettings;
     }
