@@ -1291,6 +1291,13 @@ export class AiCharacterModule extends ModuleBase {
 
     // Static system prompt (no dynamic room state) so OpenRouter/DeepSeek can cache it across turns.
     private buildSystemPrompt(hasTools: boolean): string {
+        const allowIntimate = this.settings.allowedActions.intimate !== false;
+        const allowSelfTarget = this.settings.allowedActions.selfTarget !== false;
+
+        const intimateNote = allowIntimate
+            ? " Intimate activities (like `Grope`, `Rub`, `MasturbateHand`, `MasturbateTongue`, `PenetrateSlow`/`Fast`, `MasturbateItem`, `PenetrateItem`) require the target zone to be uncovered/unblocked (strip first if needed)."
+            : "";
+
         const parts = [
             BASE_SYSTEM_PROMPT,
             `# Identity\nYour character's name is ${getNameOrNickname(Player)} (Member #${Player.MemberNumber}).`,
@@ -1298,20 +1305,25 @@ export class AiCharacterModule extends ModuleBase {
             "- Gagging & speech: When YOU are gagged, BC automatically muffles your spoken words while keeping *emotes* readable — speak normally (BC garbles it) and use *emotes* for body language. When another player is gagged, their chat arrives garbled.\n" +
             "- Physical & sensory limits: Respect your own state in [CURRENT ROOM STATE]. If YOU are blindfolded, don't describe visual details; if YOUR arms are bound, you cannot use your hands to equip/remove/lock items or touch others.\n" +
             "- Item blocking & layering: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). When batch-equipping, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Mouth restraints can stack up to 3 layers; `Furniture` items (cages, crosses, kennels) immobilize the target.\n" +
-            "- Devices & arousal: `interact_device('shock')` requires a worn [Shockable] item (e.g. `Devices` with hint 'shock collar'); `vibe_*` requires a worn vibrator (`Toys`). Vibrators and physical/intimate activities build arousal; `Chaste` denies climax and access. Intimate activities (like `Grope`, `Rub`, `MasturbateHand`, `MasturbateTongue`, `PenetrateSlow`/`Fast`, `MasturbateItem`, `PenetrateItem`) require the target zone to be uncovered/unblocked (strip first if needed). Watch arousal % and `[Arousal event]` orgasm notifications to react naturally.",
+            `- Devices & arousal: \`interact_device('shock')\` requires a worn [Shockable] item (e.g. \`Devices\` with hint 'shock collar'); \`vibe_*\` requires a worn vibrator (\`Toys\`). Vibrators and physical activities build arousal; \`Chaste\` denies climax and access.${intimateNote} Watch arousal % and \`[Arousal event]\` orgasm notifications to react naturally.`,
         ];
 
         if (hasTools) {
-            parts.push(
-                "# Actions & Tools\n" +
-                "- Mechanical actions (equipping, locking, unlocking, removing items, posing, stripping, shocking, adjusting vibrators, physical activities) MUST be performed via the provided JSON tools — describing them in text does nothing in BC.\n" +
-                "- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may call multiple tools or batch multiple items in one turn. After BC executes them, you will receive the exact results and then write your in-character reply matching what actually succeeded or failed.\n" +
-                "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.\n" +
-                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Locked items must be unlocked before removal. Leave `locked: false` by default unless you intentionally want to lock items.\n" +
-                "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.\n" +
-                "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, and use `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`).\n" +
-                "- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate."
-            );
+            const toolLines = [
+                "# Actions & Tools",
+                "- Mechanical actions (equipping, locking, unlocking, removing items, posing, stripping, shocking, adjusting vibrators, physical activities) MUST be performed via the provided JSON tools — describing them in text does nothing in BC.",
+                "- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may call multiple tools or batch multiple items in one turn. After BC executes them, you will receive the exact results and then write your in-character reply matching what actually succeeded or failed.",
+                "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.",
+                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Locked items must be unlocked before removal. Leave `locked: false` by default unless you intentionally want to lock items.",
+                "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.",
+                allowSelfTarget
+                    ? "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, and use `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)."
+                    : "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions.",
+            ];
+            if (allowSelfTarget) {
+                toolLines.push("- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate.");
+            }
+            parts.push(toolLines.join("\n"));
         }
 
         if (this.settings.allowedPlayers.length > 0) {
