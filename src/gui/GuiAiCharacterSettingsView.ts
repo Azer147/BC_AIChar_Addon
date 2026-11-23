@@ -31,7 +31,8 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         ALLOW_POSE_LABEL: "AI can change poses",
         ALLOW_STRIP_LABEL: "AI can strip clothes",
         ALLOW_DEVICES_LABEL: "AI can trigger shocks & change vibrators",
-        ALLOW_ACTIVITIES_LABEL: "AI can perform physical activities (spank, pet, kiss, etc.)",
+        ALLOW_ACTIVITIES_LABEL: "AI can perform physical activities (spank, pet, whip, etc.)",
+        ALLOW_INTIMATE_LABEL: "AI can perform intimate/sexual activities",
         ALLOW_SELF_TARGET_LABEL: "AI can target itself (self-pose, self-strip, self-equip)",
         IDLE_TITLE: "Idle / Autonomous Behavior",
         IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
@@ -211,6 +212,16 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
                 this.shouldSaveSetting = true;
             }
         };
+        const FIELD_ALLOW_INTIMATE: GuiFormField = {
+            html_id: "aichar-ai-allow-intimate",
+            label: this.STRINGS.ALLOW_INTIMATE_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.intimate,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.intimate = value;
+                this.shouldSaveSetting = true;
+            }
+        };
         const FIELD_ALLOW_SELF_TARGET: GuiFormField = {
             html_id: "aichar-ai-allow-self-target",
             label: this.STRINGS.ALLOW_SELF_TARGET_LABEL,
@@ -232,6 +243,7 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_STRIP));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_DEVICES));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_ACTIVITIES));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_INTIMATE));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_SELF_TARGET));
 
         return card;

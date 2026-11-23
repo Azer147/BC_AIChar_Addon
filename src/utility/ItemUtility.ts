@@ -908,7 +908,7 @@ export function setItemPropertyValue(obj: ItemProperties, property: string, valu
 
 
 export type PadlockType = "MetalPadlock" | "TimerPadlock" | "PasswordPadlock";
-export type ItemCategoryName = "Gags" | "Arms" | "Legs" | "Collars" | "Sensory" | "Body" | "Chastity" | "Toys" | "Devices" | "Furniture";
+export type ItemCategoryName = "Gags" | "Arms" | "Legs" | "Collars" | "Sensory" | "Body" | "Chastity" | "Toys" | "Devices" | "Furniture" | "Handheld";
 export type ItemThemeName = "leather" | "latex" | "rope" | "futuristic" | "metal" | "petplay" | "plush" | "medical" | "wooden" | "chain" | "bondage";
 export type AllowedPoseName = "Kneel" | "Stand" | "LegsClosed" | "LegsOpen" | "Spread" | "AllFours" | "Hogtie";
 
@@ -950,6 +950,7 @@ export const ITEM_CATEGORIES: Record<ItemCategoryName, ItemCategoryDefinition> =
     Toys: { name: "Toys", description: "Vibrators, plugs, dildos", primarySlots: ["ItemVulva", "ItemButt"], secondarySlots: ["ItemNipples", "ItemNipplesPiercings"] },
     Devices: { name: "Devices", description: "Shock collars, remote triggers", primarySlots: ["ItemNeckAccessories"], secondarySlots: ["ItemDevices"] },
     Furniture: { name: "Furniture", description: "Cages, crosses, kennels, furniture devices", primarySlots: ["ItemDevices"], secondarySlots: [] },
+    Handheld: { name: "Handheld", description: "Whips, canes, crops, paddles, feathers, wands, candles, handheld props", primarySlots: ["ItemHandheld"], secondarySlots: [] },
 };
 
 export interface ItemThemeDefinition {
@@ -1002,6 +1003,8 @@ const FRIENDLY_SLOT_ALIASES: Record<string, AssetGroupItemName[]> = {
     nipples: ["ItemNipples"],
     devices: ["ItemDevices", "ItemNeckAccessories"],
     furniture: ["ItemDevices"],
+    handheld: ["ItemHandheld"],
+    held: ["ItemHandheld"],
 };
 
 function applyPadlockToItem(target: Character, item: Item, options?: LockItemOptions): boolean {
@@ -1627,49 +1630,266 @@ export function changeVibrators(target: Character, direction: "up" | "down" | "m
 
 export interface MainActionDefinition {
     name: string;
-    bcActivity: string;
-    defaultGroup: AssetGroupItemName;
-    description: string;
+    bcActivity: ActivityName;
+    defaultGroups: AssetGroupItemName[];
+    needsHandheld?: boolean;
+    defaultItemHint?: string;
     pastTense: string;
 }
 
 const MAIN_ACTIONS: Record<string, MainActionDefinition> = {
-    pet: { name: "Pet", bcActivity: "Pet", defaultGroup: "ItemHead", description: "", pastTense: "petted" },
-    caress: { name: "Caress", bcActivity: "Caress", defaultGroup: "ItemHead", description: "", pastTense: "caressed" },
-    kiss: { name: "Kiss", bcActivity: "Kiss", defaultGroup: "ItemHead", description: "", pastTense: "kissed" },
-    cuddle: { name: "Cuddle", bcActivity: "Cuddle", defaultGroup: "ItemArms", description: "", pastTense: "cuddled" },
-    tickle: { name: "Tickle", bcActivity: "Tickle", defaultGroup: "ItemTorso", description: "", pastTense: "tickled" },
-    pinch: { name: "Pinch", bcActivity: "Pinch", defaultGroup: "ItemBreast", description: "", pastTense: "pinched" },
-    bite: { name: "Bite", bcActivity: "Bite", defaultGroup: "ItemNeck", description: "", pastTense: "bit" },
-    lick: { name: "Lick", bcActivity: "Lick", defaultGroup: "ItemHead", description: "", pastTense: "licked" },
-    slap: { name: "Slap", bcActivity: "Slap", defaultGroup: "ItemHead", description: "", pastTense: "slapped" },
-    spank: { name: "Spank", bcActivity: "Spank", defaultGroup: "ItemButt", description: "", pastTense: "spanked" },
+    // Basic hand/body activities
+    pet: { name: "Pet", bcActivity: "Pet", defaultGroups: ["ItemHead", "ItemNeck"], pastTense: "petted" },
+    caress: { name: "Caress", bcActivity: "Caress", defaultGroups: ["ItemHead", "ItemTorso", "ItemArms"], pastTense: "caressed" },
+    kiss: { name: "Kiss", bcActivity: "Kiss", defaultGroups: ["ItemHead", "ItemNeck", "ItemMouth"], pastTense: "kissed" },
+    cuddle: { name: "Cuddle", bcActivity: "Cuddle", defaultGroups: ["ItemArms", "ItemTorso"], pastTense: "cuddled" },
+    tickle: { name: "Tickle", bcActivity: "Tickle", defaultGroups: ["ItemTorso", "ItemFeet", "ItemLegs"], pastTense: "tickled" },
+    pinch: { name: "Pinch", bcActivity: "Pinch", defaultGroups: ["ItemBreast", "ItemNipples", "ItemButt"], pastTense: "pinched" },
+    bite: { name: "Bite", bcActivity: "Bite", defaultGroups: ["ItemNeck", "ItemArms", "ItemBreast", "ItemButt"], pastTense: "bit" },
+    lick: { name: "Lick", bcActivity: "Lick", defaultGroups: ["ItemHead", "ItemNeck", "ItemBreast", "ItemVulva"], pastTense: "licked" },
+    slap: { name: "Slap", bcActivity: "Slap", defaultGroups: ["ItemHead", "ItemBreast", "ItemButt"], pastTense: "slapped" },
+    spank: { name: "Spank", bcActivity: "Spank", defaultGroups: ["ItemButt", "ItemLegs"], pastTense: "spanked" },
+    strugglearms: { name: "StruggleArms", bcActivity: "StruggleArms", defaultGroups: ["ItemArms"], pastTense: "struggled against arm restraints" },
+    strugglelegs: { name: "StruggleLegs", bcActivity: "StruggleLegs", defaultGroups: ["ItemLegs", "ItemFeet"], pastTense: "struggled against leg restraints" },
+    moangag: { name: "MoanGag", bcActivity: "MoanGag", defaultGroups: ["ItemMouth"], pastTense: "moaned through the gag" },
+    wiggle: { name: "Wiggle", bcActivity: "Wiggle", defaultGroups: ["ItemTorso", "ItemButt"], pastTense: "wiggled" },
+    // Handheld-object activities (auto-equips matching owned ItemHandheld on Player)
+    whip: { name: "Whip", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemTorso", "ItemLegs", "ItemBreast"], needsHandheld: true, defaultItemHint: "whip", pastTense: "whipped" },
+    cane: { name: "Cane", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemLegs", "ItemTorso"], needsHandheld: true, defaultItemHint: "cane", pastTense: "caned" },
+    crop: { name: "Crop", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemBreast", "ItemTorso", "ItemLegs"], needsHandheld: true, defaultItemHint: "crop", pastTense: "struck with a crop" },
+    paddle: { name: "Paddle", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemLegs"], needsHandheld: true, defaultItemHint: "paddle", pastTense: "paddled" },
+    flogger: { name: "Flogger", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemTorso", "ItemBreast", "ItemLegs"], needsHandheld: true, defaultItemHint: "flogger", pastTense: "flogged" },
+    spankitem: { name: "SpankItem", bcActivity: "SpankItem", defaultGroups: ["ItemButt", "ItemTorso", "ItemLegs", "ItemBreast"], needsHandheld: true, pastTense: "struck with a handheld toy" },
+    tickleitem: { name: "TickleItem", bcActivity: "TickleItem", defaultGroups: ["ItemTorso", "ItemFeet", "ItemBreast", "ItemLegs"], needsHandheld: true, defaultItemHint: "feather", pastTense: "tickled with a handheld toy" },
+    shockitem: { name: "ShockItem", bcActivity: "ShockItem", defaultGroups: ["ItemTorso", "ItemButt", "ItemLegs", "ItemBreast"], needsHandheld: true, defaultItemHint: "cattle", pastTense: "shocked with a handheld device" },
+    rubitem: { name: "RubItem", bcActivity: "RubItem", defaultGroups: ["ItemVulva", "ItemBreast", "ItemTorso", "ItemButt"], needsHandheld: true, defaultItemHint: "wand", pastTense: "teased with a handheld toy" },
+    pouritem: { name: "PourItem", bcActivity: "PourItem", defaultGroups: ["ItemTorso", "ItemBreast", "ItemButt", "ItemLegs"], needsHandheld: true, defaultItemHint: "candle", pastTense: "dripped wax/liquid on" },
+    brushitem: { name: "BrushItem", bcActivity: "BrushItem", defaultGroups: ["ItemHead", "ItemTorso"], needsHandheld: true, defaultItemHint: "brush", pastTense: "brushed" },
+    // Sensual & intimate/sexual activities
+    nibble: { name: "Nibble", bcActivity: "Nibble", defaultGroups: ["ItemNeck", "ItemEars", "ItemBreast", "ItemNipples"], pastTense: "nibbled" },
+    choke: { name: "Choke", bcActivity: "Choke", defaultGroups: ["ItemNeck"], pastTense: "choked" },
+    collargrab: { name: "CollarGrab", bcActivity: "CollarGrab", defaultGroups: ["ItemNeck"], pastTense: "grabbed the collar of" },
+    frenchkiss: { name: "FrenchKiss", bcActivity: "FrenchKiss", defaultGroups: ["ItemMouth"], pastTense: "french-kissed" },
+    grope: { name: "Grope", bcActivity: "Grope", defaultGroups: ["ItemBreast", "ItemButt", "ItemVulva"], pastTense: "groped" },
+    rub: { name: "Rub", bcActivity: "Rub", defaultGroups: ["ItemVulva", "ItemBreast", "ItemButt"], pastTense: "rubbed" },
+    suck: { name: "Suck", bcActivity: "Suck", defaultGroups: ["ItemNipples", "ItemBreast", "ItemHands", "ItemFeet"], pastTense: "sucked" },
+    masturbatehand: { name: "MasturbateHand", bcActivity: "MasturbateHand", defaultGroups: ["ItemVulva", "ItemButt"], pastTense: "pleasured by hand" },
+    masturbatetongue: { name: "MasturbateTongue", bcActivity: "MasturbateTongue", defaultGroups: ["ItemVulva", "ItemButt"], pastTense: "pleasured orally" },
+    masturbatefoot: { name: "MasturbateFoot", bcActivity: "MasturbateFoot", defaultGroups: ["ItemVulva"], pastTense: "pleasured with a foot" },
+    penetrateslow: { name: "PenetrateSlow", bcActivity: "PenetrateSlow", defaultGroups: ["ItemVulva", "ItemButt"], pastTense: "slowly penetrated" },
+    penetratefast: { name: "PenetrateFast", bcActivity: "PenetrateFast", defaultGroups: ["ItemVulva", "ItemButt"], pastTense: "vigorously penetrated" },
+    masturbateitem: { name: "MasturbateItem", bcActivity: "MasturbateItem", defaultGroups: ["ItemVulva", "ItemBreast"], needsHandheld: true, defaultItemHint: "wand", pastTense: "pleasured with a handheld vibrator" },
+    penetrateitem: { name: "PenetrateItem", bcActivity: "PenetrateItem", defaultGroups: ["ItemVulva", "ItemButt"], needsHandheld: true, defaultItemHint: "dildo", pastTense: "penetrated with a handheld toy" },
 };
 
-export function performCharacterAction(target: Character, actionName: string): { success: boolean; description: string; activityRan: boolean; reason?: string } {
+export const INTIMATE_ACTION_NAMES: string[] = [
+    "FrenchKiss",
+    "Grope",
+    "Rub",
+    "Suck",
+    "MasturbateHand",
+    "MasturbateTongue",
+    "MasturbateFoot",
+    "PenetrateSlow",
+    "PenetrateFast",
+    "MasturbateItem",
+    "PenetrateItem",
+];
+
+const BODY_PART_TO_GROUP: Record<string, AssetGroupItemName> = {
+    head: "ItemHead",
+    face: "ItemHead",
+    cheek: "ItemHead",
+    mouth: "ItemMouth",
+    neck: "ItemNeck",
+    arms: "ItemArms",
+    hands: "ItemHands",
+    torso: "ItemTorso",
+    chest: "ItemTorso",
+    breasts: "ItemBreast",
+    breast: "ItemBreast",
+    nipples: "ItemNipples",
+    butt: "ItemButt",
+    bottom: "ItemButt",
+    vulva: "ItemVulva",
+    pelvis: "ItemPelvis",
+    legs: "ItemLegs",
+    thighs: "ItemLegs",
+    feet: "ItemFeet",
+};
+
+function assetSupportsActivity(asset: Asset, activityName: ActivityName): boolean {
+    if (Array.isArray(asset.AllowActivity) && asset.AllowActivity.includes(activityName)) {
+        return true;
+    }
+    if (typeof asset.DynamicActivity === "function") {
+        try {
+            if (asset.DynamicActivity(Player) === activityName) return true;
+        } catch {}
+    }
+    return false;
+}
+
+/**
+ * Ensures `Player` is holding an owned `ItemHandheld` supporting `requiredActivity` (preferring `itemHint`).
+ * Reuses the currently held item if it already matches; otherwise swaps `ItemHandheld` if unlocked.
+ */
+function ensureHandheldForActivity(
+    requiredActivity: ActivityName,
+    itemHint?: string
+): { item?: Item; error?: string } {
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { error: "Cannot hold or use a handheld item while your arms/hands are bound." };
+    }
+    if (InventoryGroupIsBlocked(Player, "ItemHandheld")) {
+        return { error: "Your ItemHandheld slot is blocked by a restraint." };
+    }
+
+    const hintLower = (itemHint || "").trim().toLowerCase();
+    const hintTokens = hintLower.split(/[^a-z0-9]+/).filter(t => t.length >= 3);
+
+    // Check if Player is already holding a suitable item
+    const currentHeld = InventoryGet(Player, "ItemHandheld");
+    if (currentHeld?.Asset && assetSupportsActivity(currentHeld.Asset, requiredActivity)) {
+        if (!hintLower) {
+            return { item: currentHeld };
+        }
+        const hay = `${currentHeld.Asset.Name} ${currentHeld.Asset.Description || ""}`.toLowerCase();
+        if (hay.includes(hintLower) || (hintTokens.length > 0 && hintTokens.every(t => hay.includes(t)))) {
+            return { item: currentHeld };
+        }
+    }
+
+    if (currentHeld?.Property?.LockedBy) {
+        const desc = currentHeld.Asset.Description || currentHeld.Asset.Name;
+        return { error: `Cannot switch handheld item because ${desc} is locked in your hand.` };
+    }
+
+    // Search Player's owned & allowed ItemHandheld assets supporting this activity
+    const ownedHandhelds = getItemListByGroup(Player, "ItemHandheld").filter(a => assetSupportsActivity(a, requiredActivity));
+    if (ownedHandhelds.length === 0) {
+        return { error: `You do not own any handheld item that supports ${requiredActivity}.` };
+    }
+
+    let bestAsset: Asset = ownedHandhelds[0];
+    let bestScore = -Infinity;
+    for (const asset of ownedHandhelds) {
+        const nameLower = asset.Name.toLowerCase();
+        const descLower = (asset.Description || "").toLowerCase();
+        const hay = `${nameLower} ${descLower}`;
+        let score = Math.random() * 10;
+
+        if (hintLower) {
+            if (nameLower === hintLower || descLower === hintLower) score += 1000;
+            else if (descLower.includes(hintLower) || nameLower.includes(hintLower)) score += 350;
+            else {
+                for (const t of hintTokens) {
+                    if (hay.includes(t)) score += 90;
+                }
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestAsset = asset;
+        }
+    }
+
+    InventoryWear(Player, bestAsset.Name, "ItemHandheld");
+    CharacterRefresh(Player);
+    ChatRoomCharacterUpdate(Player);
+
+    const equipped = InventoryGet(Player, "ItemHandheld");
+    if (!equipped || equipped.Asset.Name !== bestAsset.Name) {
+        return { error: `BC prevented equipping ${bestAsset.Description || bestAsset.Name} in ItemHandheld.` };
+    }
+    return { item: equipped };
+}
+
+export function performCharacterAction(
+    target: Character,
+    actionName: string,
+    options?: { itemHint?: string; bodyPart?: string }
+): { success: boolean; description: string; activityRan: boolean; itemUsed?: string; reason?: string } {
     const key = actionName.toLowerCase().replace(/[\s_-]/g, "");
     const actionDef = MAIN_ACTIONS[key];
     if (!actionDef) {
         return { success: false, description: `*Action "${actionName}" not recognized.*`, activityRan: false, reason: "Unknown action" };
     }
 
+    let heldItem: Item | undefined;
+    if (actionDef.needsHandheld) {
+        const hint = options?.itemHint?.trim() || actionDef.defaultItemHint;
+        const heldRes = ensureHandheldForActivity(actionDef.bcActivity, hint);
+        if (!heldRes.item) {
+            return {
+                success: false,
+                description: heldRes.error || `Could not equip handheld item for ${actionDef.name}.`,
+                activityRan: false,
+                reason: heldRes.error,
+            };
+        }
+        heldItem = heldRes.item;
+    }
+
+    // Build ordered list of candidate target groups (requested bodyPart first, then defaults)
+    const candidateGroups: AssetGroupItemName[] = [];
+    if (options?.bodyPart) {
+        const cleanPart = options.bodyPart.trim().toLowerCase();
+        const mapped = BODY_PART_TO_GROUP[cleanPart] ?? (options.bodyPart.trim() as AssetGroupItemName);
+        if (mapped) candidateGroups.push(mapped);
+    }
+    for (const g of actionDef.defaultGroups) {
+        if (!candidateGroups.includes(g)) candidateGroups.push(g);
+    }
+
     let activityRan = false;
     let reason: string | undefined;
-    if (typeof ActivityRun === "function" && typeof ActivityFemale3DCG !== "undefined") {
-        const act = ActivityFemale3DCG.find((a: any) => a.Name === actionDef.bcActivity);
-        if (act) {
-            let targetGroupCandidate = actionDef.defaultGroup;
-            if (act.Target && act.Target.length > 0 && !act.Target.includes(actionDef.defaultGroup as any)) {
-                targetGroupCandidate = act.Target[0] as AssetGroupItemName;
+
+    if (typeof ActivityRun === "function") {
+        // Prefer BC's native ActivityAllowedForGroup so item activities, blocks, and permissions are exact
+        if (typeof ActivityAllowedForGroup === "function") {
+            for (const groupName of candidateGroups) {
+                const allowedList = ActivityAllowedForGroup(target, groupName);
+                const match = allowedList.find(ia => {
+                    if (ia.Activity.Name !== actionDef.bcActivity) return false;
+                    if (ia.Blocked) return false;
+                    if (heldItem) {
+                        return ia.Item?.Asset?.Name === heldItem.Asset.Name;
+                    }
+                    return true;
+                });
+                if (match) {
+                    const targetGroup = typeof AssetGroup !== "undefined"
+                        ? AssetGroup.find((g: any) => g.Name === groupName)
+                        : undefined;
+                    if (targetGroup) {
+                        try {
+                            ActivityRun(Player, target, targetGroup as any, match, true);
+                            activityRan = true;
+                            break;
+                        } catch (err: any) {
+                            reason = err?.message || String(err);
+                            console.warn("AIChar: ActivityRun failed:", err);
+                        }
+                    }
+                }
             }
-            const targetGroup = typeof AssetGroup !== "undefined" ? AssetGroup.find((g: any) => g.Name === targetGroupCandidate) : undefined;
-            if (targetGroup) {
-                try {
-                    ActivityRun(Player, target, targetGroup as any, { Activity: act, Group: targetGroup.Name as any }, true);
-                    activityRan = true;
-                } catch (err: any) {
-                    reason = err?.message || String(err);
-                    console.warn("AIChar: ActivityRun failed:", err);
+            if (!activityRan && !reason) {
+                reason = `Activity ${actionDef.bcActivity} is blocked or unavailable on ${target.Nickname || target.Name} (check clothing, restraints, or BC activity permissions).`;
+            }
+        } else if (typeof ActivityFemale3DCG !== "undefined") {
+            const act = ActivityFemale3DCG.find((a: any) => a.Name === actionDef.bcActivity);
+            if (act) {
+                const groupName = candidateGroups[0] || "ItemButt";
+                const targetGroup = typeof AssetGroup !== "undefined" ? AssetGroup.find((g: any) => g.Name === groupName) : undefined;
+                if (targetGroup) {
+                    try {
+                        ActivityRun(Player, target, targetGroup as any, { Activity: act, Group: targetGroup.Name as any, Item: heldItem }, true);
+                        activityRan = true;
+                    } catch (err: any) {
+                        reason = err?.message || String(err);
+                        console.warn("AIChar: ActivityRun failed:", err);
+                    }
                 }
             }
         }
@@ -1677,10 +1897,16 @@ export function performCharacterAction(target: Character, actionName: string): {
 
     const targetName = target.Nickname || target.Name || "the target";
     const actorName = Player.Nickname || Player.Name || "Player";
+    const itemLabel = heldItem ? (heldItem.Asset.Description || heldItem.Asset.Name) : undefined;
+    const withItemNote = itemLabel ? ` with ${itemLabel}` : "";
+
     return {
-        success: true,
-        description: `*${actorName} ${actionDef.pastTense} ${targetName}.*`,
+        success: activityRan || !actionDef.needsHandheld,
+        description: activityRan
+            ? `*${actorName} ${actionDef.pastTense} ${targetName}${withItemNote}.*`
+            : (reason ? `Could not perform ${actionDef.name} on ${targetName}: ${reason}` : `*${actorName} ${actionDef.pastTense} ${targetName}${withItemNote}.*`),
         activityRan,
+        itemUsed: itemLabel,
         reason,
     };
 }

@@ -15,6 +15,7 @@ import {
     changeVibrators,
     EquipIntensityMode,
     EquipItemRequest,
+    INTIMATE_ACTION_NAMES,
     ITEM_CATEGORIES,
     ITEM_THEMES,
     ItemCategoryName,
@@ -222,6 +223,32 @@ export class AiCharacterModule extends ModuleBase {
         return false;
     }
 
+    private extractActivityAssetName(data: ServerChatRoomMessage): string | undefined {
+        if (!Array.isArray(data.Dictionary)) return undefined;
+        for (const entry of data.Dictionary as any[]) {
+            if (!entry) continue;
+            if ((entry.Tag === "ActivityAsset" || entry.Tag === "AssetName") && typeof entry.AssetName === "string") {
+                return entry.AssetName;
+            }
+        }
+        return undefined;
+    }
+
+    private extractActivityTargetName(data: ServerChatRoomMessage, senderName: string, rawContent: string): string | undefined {
+        if (rawContent.startsWith("ChatSelf-")) return "themselves";
+        if (this.isMessageTargetingPlayer(data)) return "you";
+        if (Array.isArray(data.Dictionary)) {
+            for (const entry of data.Dictionary as any[]) {
+                if (!entry) continue;
+                if ((entry.Tag === "DestinationCharacter" || entry.Tag === "DestinationCharacterName" || entry.Tag === "TargetCharacter") && typeof entry.MemberNumber === "number") {
+                    const targetChar = ChatRoomGetCharacter(entry.MemberNumber);
+                    return targetChar ? getNameOrNickname(targetChar) : `#${entry.MemberNumber}`;
+                }
+            }
+        }
+        return senderName ? undefined : undefined;
+    }
+
     private formatActivityLabel(rawContent: string): string {
         // e.g. "ChatOther-ItemButt-Spank" -> "Spank (ItemButt)"
         const parts = rawContent.split("-");
@@ -253,11 +280,35 @@ export class AiCharacterModule extends ModuleBase {
     private handleIncomingMessage(data: ServerChatRoomMessage): void {
         if (!this.settings.enable || !this.settings.apiKey || !this.settings.model) return;
         this.checkRoomChange();
-        if (!data.Sender || data.Sender === Player.MemberNumber) return;
+        if (!data.Sender) return;
         if (typeof data.Content !== "string" || data.Content.length === 0) return;
 
         const rawContent = data.Content.trim();
         const lowerContent = rawContent.toLowerCase();
+
+        // Detect BC orgasm / resisted-orgasm Activity events for BOTH Player (self) and allowed room partners
+        if (data.Type === "Activity" && lowerContent.startsWith("orgasm")) {
+            const isSelf = data.Sender === Player.MemberNumber;
+            const isAllowedOther = !isSelf && (this.settings.allowedPlayers.length === 0 || this.settings.allowedPlayers.some(p => p.memberNumber === data.Sender));
+            if (isSelf || isAllowedOther) {
+                const isDeniedOrResisted = lowerContent.includes("fail") || lowerContent.includes("resist");
+                const actor = isSelf ? "You" : (ChatRoomGetCharacter(data.Sender) ? getNameOrNickname(ChatRoomGetCharacter(data.Sender)!) : data.Sender.toString());
+                const desc = isDeniedOrResisted
+                    ? (isSelf ? "You were denied / failed to climax!" : `${actor} was denied / failed to climax!`)
+                    : (isSelf ? "You just climaxed / had an orgasm!" : `${actor} just climaxed / had an orgasm!`);
+                this.lastRoomActivityTime = Date.now();
+                this.consecutiveIdleTurns = 0;
+                this.logTriggerEvent(`Queued Orgasm event (${actor}: ${rawContent})`);
+                this.enqueueInput({
+                    text: `[Arousal event: ${desc}]`,
+                    sender: isSelf ? undefined : data.Sender,
+                    isPhysicalEvent: true,
+                });
+            }
+            return;
+        }
+
+        if (data.Sender === Player.MemberNumber) return;
         // Ignore hidden communication, addon payloads ("Beep" is commonly used by BC mods), etc.
         if (lowerContent === "beep" || lowerContent.startsWith("beep ")) return;
         if (["aicharmsg", "bcx", "fbc"].includes(lowerContent)) return;
@@ -288,11 +339,18 @@ export class AiCharacterModule extends ModuleBase {
         }
 
         if (data.Type === "Activity") {
-            if (this.isMessageTargetingPlayer(data)) {
+            const targetsPlayer = this.isMessageTargetingPlayer(data);
+            const isSelfActivity = rawContent.startsWith("ChatSelf-");
+            const isRelevantRoomActivity = targetsPlayer || isSenderAllowedPlayer || (isSelfActivity && ChatRoomCharacter.length === 2);
+            if (isRelevantRoomActivity) {
                 const label = this.formatActivityLabel(rawContent);
-                this.logTriggerEvent(`Queued Activity "${label}" from ${senderName}`);
+                const assetUsed = this.extractActivityAssetName(data);
+                const withAsset = assetUsed ? ` with ${assetUsed}` : "";
+                const targetDesc = this.extractActivityTargetName(data, senderName, rawContent);
+                const onWhom = targetDesc ? ` on ${targetDesc}` : "";
+                this.logTriggerEvent(`Queued Activity "${label}${withAsset}" from ${senderName}`);
                 this.enqueueInput({
-                    text: `[Physical event: ${senderName} performed ${label} on you.]`,
+                    text: `[Physical event: ${senderName} performed ${label}${withAsset}${onWhom}.]`,
                     sender: data.Sender,
                     isPhysicalEvent: true,
                 });
@@ -660,7 +718,7 @@ export class AiCharacterModule extends ModuleBase {
                                         category: {
                                             type: "string",
                                             enum: Object.keys(ITEM_CATEGORIES),
-                                            description: "Item category: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices, Furniture.",
+                                            description: "Item category: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices, Furniture, Handheld.",
                                         },
                                         hint: {
                                             type: "string",
@@ -817,24 +875,49 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
-        // 6. perform_action (gated by allowedActions.activities, targets other characters in room)
-        if (this.settings.allowedActions.activities !== false && otherTargets.length > 0) {
+        // 6. perform_action (gated by allowedActions.activities / intimate, supports self-targeting when enabled)
+        const allowActivities = this.settings.allowedActions.activities !== false;
+        const allowIntimate = this.settings.allowedActions.intimate !== false;
+        if ((allowActivities || allowIntimate) && allTargets.length > 0) {
+            const actionEnum: string[] = [];
+            if (allowActivities) {
+                actionEnum.push(
+                    "Pet", "Caress", "Kiss", "Cuddle", "Tickle", "Pinch", "Bite", "Lick", "Slap", "Spank",
+                    "Nibble", "Choke", "CollarGrab", "StruggleArms", "StruggleLegs", "MoanGag", "Wiggle",
+                    "Whip", "Cane", "Crop", "Paddle", "Flogger", "SpankItem", "TickleItem", "ShockItem", "RubItem", "PourItem", "BrushItem"
+                );
+            }
+            if (allowIntimate) {
+                actionEnum.push(...INTIMATE_ACTION_NAMES);
+            }
             tools.push({
                 type: "function",
                 function: {
                     name: PERFORM_ACTION_TOOL_NAME,
-                    description: "Perform a physical BC activity on another character (Pet, Caress, Kiss, Cuddle, Tickle, Pinch, Bite, Lick, Slap, Spank).",
+                    description:
+                        "Perform a physical or intimate BC activity on another character (or yourself, e.g. StruggleArms, StruggleLegs, MoanGag, Wiggle, self-touch) — " +
+                        "hand/body actions, handheld-object actions (whip/cane/crop/paddle/flogger/feather/candle/wand/dildo), and intimate/sexual activities. " +
+                        "For handheld-object activities, the addon automatically equips a matching owned item in your hand and runs BC's native activity.",
                     parameters: {
                         type: "object",
                         properties: {
                             target: {
                                 type: "number",
-                                description: this.formatTargetDescription(otherTargets),
-                                enum: otherTargets.map(C => C.MemberNumber),
+                                description: allTargetDesc,
+                                enum: allTargetEnum,
                             },
                             action: {
                                 type: "string",
-                                enum: ["Pet", "Caress", "Kiss", "Cuddle", "Tickle", "Pinch", "Bite", "Lick", "Slap", "Spank"],
+                                enum: actionEnum,
+                            },
+                            item_hint: {
+                                type: "string",
+                                description: "Optional specific handheld item hint (e.g. 'whip', 'cane', 'riding crop', 'paddle', 'flogger', 'feather', 'candle', 'wand', 'dildo', 'cattle prod').",
+                            },
+                            body_part: {
+                                type: "string",
+                                enum: ["Head", "Neck", "Arms", "Torso", "Breasts", "Butt", "Vulva", "Legs", "Feet"],
+                                description: "Optional target body zone for the activity.",
                             },
                         },
                         required: ["target", "action"],
@@ -857,8 +940,7 @@ export class AiCharacterModule extends ModuleBase {
 
     // Executes one tool call and returns structured outcomes + whether to broadcast via sendAction.
     private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; broadcastToRoom: boolean } {
-        const includeSelf = call.name !== PERFORM_ACTION_TOOL_NAME;
-        const target = this.getActionableTargets(includeSelf).find(C => C.MemberNumber === call.arguments?.target);
+        const target = this.getActionableTargets(true).find(C => C.MemberNumber === call.arguments?.target);
         if (!target) {
             console.warn(`AIChar: Tool call ${call.name} targeted unknown or non-actionable member:`, call.arguments?.target);
             return { outcomes: [`Target (#${call.arguments?.target}) is not available in the room.`], broadcastToRoom: false };
@@ -1037,7 +1119,16 @@ export class AiCharacterModule extends ModuleBase {
 
         if (call.name === PERFORM_ACTION_TOOL_NAME) {
             const action = typeof call.arguments?.action === "string" ? call.arguments.action : "";
-            const res = performCharacterAction(target, action);
+            const isIntimateAction = INTIMATE_ACTION_NAMES.some(n => n.toLowerCase() === action.toLowerCase().replace(/[\s_-]/g, ""));
+            if (isIntimateAction && this.settings.allowedActions.intimate === false) {
+                return { outcomes: ["Intimate/sexual activities are disabled in addon settings."], broadcastToRoom: false };
+            }
+            if (!isIntimateAction && this.settings.allowedActions.activities === false) {
+                return { outcomes: ["Physical activities are disabled in addon settings."], broadcastToRoom: false };
+            }
+            const itemHint = typeof call.arguments?.item_hint === "string" ? call.arguments.item_hint : undefined;
+            const bodyPart = typeof call.arguments?.body_part === "string" ? call.arguments.body_part : undefined;
+            const res = performCharacterAction(target, action, { itemHint, bodyPart });
             if (!res.success) {
                 return { outcomes: [res.description], broadcastToRoom: false };
             }
@@ -1058,7 +1149,7 @@ export class AiCharacterModule extends ModuleBase {
             "- Gagging & speech: When YOU are gagged, BC automatically muffles your spoken words while keeping *emotes* readable — speak normally (BC garbles it) and use *emotes* for body language. When another player is gagged, their chat arrives garbled.\n" +
             "- Physical & sensory limits: Respect your own state in [CURRENT ROOM STATE]. If YOU are blindfolded, don't describe visual details; if YOUR arms are bound, you cannot use your hands to equip/remove/lock items or touch others.\n" +
             "- Item blocking & layering: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). When batch-equipping, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Mouth restraints can stack up to 3 layers; `Furniture` items (cages, crosses, kennels) immobilize the target.\n" +
-            "- Devices & arousal: `interact_device('shock')` requires a worn [Shockable] item (e.g. `Devices` with hint 'shock collar'); `vibe_*` requires a worn vibrator (`Toys`). Vibrators and physical activities build arousal; `Chaste` denies climax and access.",
+            "- Devices & arousal: `interact_device('shock')` requires a worn [Shockable] item (e.g. `Devices` with hint 'shock collar'); `vibe_*` requires a worn vibrator (`Toys`). Vibrators and physical/intimate activities build arousal; `Chaste` denies climax and access. Intimate activities (like `Grope`, `Rub`, `MasturbateHand`, `MasturbateTongue`, `PenetrateSlow`/`Fast`, `MasturbateItem`, `PenetrateItem`) require the target zone to be uncovered/unblocked (strip first if needed). Watch arousal % and `[Arousal event]` orgasm notifications to react naturally.",
         ];
 
         if (hasTools) {

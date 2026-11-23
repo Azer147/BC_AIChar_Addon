@@ -23,6 +23,7 @@ const FRIENDLY_SLOT_NAMES: Partial<Record<AssetGroupName, string>> = {
     ItemMouth3: "Mouth (Layer 3)",
     ItemArms: "Arms",
     ItemHands: "Hands",
+    ItemHandheld: "Handheld",
     ItemLegs: "Legs",
     ItemFeet: "Feet",
     ItemBoots: "Boots",
