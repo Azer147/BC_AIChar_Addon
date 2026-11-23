@@ -4,7 +4,7 @@
  * to feed the AI so it doesn't contradict the room's actual state and roleplays mechanics accurately.
  */
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
-import { ITEM_CATEGORIES, ItemCategoryName, isShockItem, isVibratorItem } from "@/utility/ItemUtility";
+import { getExtendedItemDisplaySummary, ITEM_CATEGORIES, ItemCategoryName, isShockItem, isVibratorItem } from "@/utility/ItemUtility";
 import { getNameOrNickname, isBodyPart, isItem, isCharacterNakedAdv } from "@/utility/utility";
 
 // Structural clothing groups that matter for physical description.
@@ -269,15 +269,29 @@ export function getCharacterCapabilities(C: Character): string[] {
     return caps;
 }
 
+const SHOCK_LEVEL_LABELS: Record<number, string> = {
+    0: "Low",
+    1: "Medium",
+    2: "High",
+};
+
 function describeItemLine(item: Item): string {
     const slot = item.Asset.Group.Name;
     let line = `[${slot}] ${item.Asset.Description || item.Asset.Name}`;
     if (item.Asset.Group.IsRestraint) line += " [Restraint]";
-    if (isShockItem(item)) line += " [Shockable]";
+    if (isShockItem(item)) {
+        const lvl = typeof item.Property?.ShockLevel === "number" ? SHOCK_LEVEL_LABELS[item.Property.ShockLevel] : undefined;
+        line += lvl ? ` [Shockable: ${lvl}]` : " [Shockable]";
+    }
 
     const vibe = describeItemVibratorState(item);
     if (vibe) {
         line += ` [${vibe}]`;
+    }
+
+    const extConfig = getExtendedItemDisplaySummary(item);
+    if (extConfig) {
+        line += ` [Config: ${extConfig}]`;
     }
 
     if (item.Property?.LockedBy) {

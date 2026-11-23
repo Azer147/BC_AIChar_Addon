@@ -2007,6 +2007,519 @@ export function changeVibrators(target: Character, direction: "up" | "down" | "m
     return changed;
 }
 
+export function setShockDeviceLevel(target: Character, level: 0 | 1 | 2): Item[] {
+    const updated: Item[] = [];
+    if (!target.Appearance) return updated;
+
+    for (const item of target.Appearance) {
+        if (!item.Asset || !isShockItem(item)) continue;
+        const prevProp: ItemProperties = item.Property ? { ...item.Property } : {};
+        const nextProp: ItemProperties = { ...prevProp, ShockLevel: level };
+        if (typeof ExtendedItemSetProperty === "function") {
+            try {
+                ExtendedItemSetProperty(target, item, prevProp, nextProp, false, false);
+            } catch {
+                item.Property = nextProp;
+            }
+        } else {
+            item.Property = nextProp;
+        }
+        updated.push(item);
+    }
+
+    if (updated.length > 0) {
+        CharacterRefresh(target);
+        ChatRoomCharacterUpdate(target);
+    }
+    return updated;
+}
+
+function getBcAssetText(key: string, fallback: string): string {
+    if (!key || typeof AssetTextGet !== "function") return fallback;
+    const text = AssetTextGet(key);
+    if (!text || text.startsWith("MISSING ASSET TEXT") || text.includes("MISSING")) {
+        return fallback;
+    }
+    return text.trim() || fallback;
+}
+
+/**
+ * Returns a human-readable summary of the currently selected options on an extended item
+ * (resolving BC's AssetTextGet labels instead of opaque codes like c0/a1).
+ */
+export function getExtendedItemDisplaySummary(item: Item): string | undefined {
+    if (!item.Asset?.Extended) return undefined;
+    const key = `${item.Asset.Group.Name}${item.Asset.Name}`;
+
+    if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined" && typeof TypedItemFindPreviousOption === "function") {
+        const typedData = TypedItemDataLookup[key];
+        if (typedData) {
+            const opt = TypedItemFindPreviousOption(typedData, item);
+            if (opt?.Name) {
+                const prefix = typedData.dialogPrefix?.option ?? `${key}`;
+                return getBcAssetText(`${prefix}${opt.Name}`, opt.Name);
+            }
+        }
+    }
+
+    if (item.Asset.Archetype === "modular" && typeof ModularItemDataLookup !== "undefined" && typeof ModularItemParseCurrent === "function") {
+        const modData = ModularItemDataLookup[key];
+        if (modData?.modules) {
+            const indices = ModularItemParseCurrent(modData, item.Property?.TypeRecord ?? null);
+            const modPrefix = modData.dialogPrefix?.module ?? `${key}Module`;
+            const optPrefix = modData.dialogPrefix?.option ?? `${key}Option`;
+            const parts: string[] = [];
+            for (let i = 0; i < modData.modules.length; i++) {
+                const mod = modData.modules[i];
+                const opt = mod?.Options?.[indices[i]];
+                if (mod && opt?.Name) {
+                    const modLabel = getBcAssetText(`${modPrefix}${mod.Name}`, mod.Name);
+                    const optLabel = getBcAssetText(`${optPrefix}${opt.Name}`, opt.Name);
+                    parts.push(`${modLabel}=${optLabel}`);
+                }
+            }
+            if (parts.length > 0) return parts.join(", ");
+        }
+    }
+
+    return undefined;
+}
+
+/**
+ * Lists all allowed human-readable modules and options on an extended item so the AI can
+ * pick exact settings for complex modular/typed items.
+ */
+export function getExtendedItemAvailableOptionsText(target: Character, item: Item): string | undefined {
+    if (!item.Asset?.Extended) return undefined;
+    const slot = item.Asset.Group.Name as AssetGroupItemName;
+    const key = `${slot}${item.Asset.Name}`;
+    const itemLabel = item.Asset.Description || item.Asset.Name;
+
+    if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined") {
+        const typedData = TypedItemDataLookup[key];
+        if (typedData?.options) {
+            const prefix = typedData.dialogPrefix?.option ?? `${key}`;
+            const opts = typedData.options
+                .filter(o => !InventoryBlockedOrLimited(target, item, `${typedData.name}${o.Property?.TypeRecord?.[typedData.name] ?? ""}`) &&
+                    !checkImpossibleOption(target, slot, o.Property?.Block))
+                .map(o => getBcAssetText(`${prefix}${o.Name}`, o.Name));
+            if (opts.length > 0) {
+                return `Available options for ${itemLabel}: ${opts.join(", ")}`;
+            }
+        }
+    }
+
+    if (item.Asset.Archetype === "modular" && typeof ModularItemDataLookup !== "undefined") {
+        const modData = ModularItemDataLookup[key];
+        if (modData?.modules) {
+            const modPrefix = modData.dialogPrefix?.module ?? `${key}Module`;
+            const optPrefix = modData.dialogPrefix?.option ?? `${key}Option`;
+            const lines: string[] = [`Available modules & options for ${itemLabel}:`];
+            for (const mod of modData.modules) {
+                if (!mod?.Options) continue;
+                const modLabel = getBcAssetText(`${modPrefix}${mod.Name}`, mod.Name);
+                const opts = mod.Options
+                    .filter(o => !InventoryBlockedOrLimited(target, item, o.Name) && !checkImpossibleOption(target, slot, o.Property?.Block))
+                    .map(o => getBcAssetText(`${optPrefix}${o.Name}`, o.Name));
+                if (opts.length > 0) {
+                    lines.push(`- ${modLabel}: ${opts.join(" | ")}`);
+                }
+            }
+            if (lines.length > 1) return lines.join("\n");
+        }
+    }
+
+    return undefined;
+}
+
+function scoreExtendedOptionMatch(
+    optionName: string,
+    displayLabel: string,
+    effects: readonly EffectName[] | undefined,
+    settingLower: string,
+    settingTokens: string[]
+): number {
+    const nameLower = optionName.toLowerCase();
+    const labelLower = displayLabel.toLowerCase();
+    const hay = `${nameLower} ${labelLower}`;
+
+    let score = 0;
+    if (nameLower === settingLower || labelLower === settingLower) {
+        score += 1000;
+    } else if (labelLower.includes(settingLower) || nameLower.includes(settingLower)) {
+        score += 450;
+    } else {
+        for (const t of settingTokens) {
+            if (hay.includes(t)) score += 140;
+        }
+    }
+
+    const wantsStrict = /\b(strict|tight|heavy|closed|seal|sealed|total|max|full|blind|lock)\b/i.test(settingLower);
+    const wantsLoose = /\b(loose|light|open|mild|none|off|free|unlock|remove)\b/i.test(settingLower);
+
+    if (wantsStrict && effects && effects.length > 0) {
+        const strictEffects: EffectName[] = ["Block", "GagTotal", "GagHeavy", "BlindTotal", "BlindHeavy", "Chaste", "Freeze"];
+        for (const eff of effects) {
+            if (strictEffects.includes(eff)) score += 90;
+        }
+    }
+    if (wantsLoose) {
+        if (!effects || effects.length === 0) score += 80;
+        if (/\b(open|light|loose|none|off|no\s)/i.test(hay)) score += 110;
+    }
+
+    return score;
+}
+
+/**
+ * Reconfigures an already-worn extended item (Typed, Modular, or Vibrating) on `target`
+ * using human-readable BC AssetTextGet labels, option names, or natural keywords
+ * (e.g. "tight", "closed shield, plug", "Crotch Panel: Closed", "random", or "list").
+ */
+export function configureWornItem(
+    target: Character,
+    itemIdentifier: string,
+    setting: string
+): { success: boolean; itemName?: string; appliedConfig?: string; reason?: string } {
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { success: false, reason: "Cannot adjust item settings while your arms/hands are bound." };
+    }
+
+    const matches = findMatchingWornItems(target, itemIdentifier);
+    if (matches.length === 0) {
+        return { success: false, reason: `No worn item matching "${itemIdentifier}".` };
+    }
+
+    const item = matches.find(i => i.Asset?.Extended) ?? matches[0];
+    const itemLabel = item.Asset.Description || item.Asset.Name;
+    const slot = item.Asset.Group.Name as AssetGroupItemName;
+
+    if (!item.Asset.Extended) {
+        return { success: false, itemName: itemLabel, reason: `${itemLabel} has no configurable extended options.` };
+    }
+    if (item.Property?.LockedBy && (typeof DialogCanUnlock !== "function" || !DialogCanUnlock(Player, item))) {
+        return { success: false, itemName: itemLabel, reason: `${itemLabel} is locked (${item.Property.LockedBy}) — unlock it first.` };
+    }
+    if (InventoryGroupIsBlocked(target, slot)) {
+        return { success: false, itemName: itemLabel, reason: `${itemLabel} (${slot}) is blocked by another restraint.` };
+    }
+
+    const settingClean = setting.trim();
+    const settingLower = settingClean.toLowerCase();
+    const lookupKey = `${slot}${item.Asset.Name}`;
+
+    if (settingLower === "list" || settingLower === "options" || settingLower === "help") {
+        const listText = getExtendedItemAvailableOptionsText(target, item);
+        return {
+            success: false,
+            itemName: itemLabel,
+            reason: listText ?? `No configurable options listed for ${itemLabel}.`,
+        };
+    }
+
+    if (settingLower === "random") {
+        const ok = randomizeExtendedItem(target, item);
+        CharacterRefresh(target);
+        ChatRoomCharacterUpdate(target);
+        return ok
+            ? { success: true, itemName: itemLabel, appliedConfig: getExtendedItemDisplaySummary(item) ?? "random option" }
+            : { success: false, itemName: itemLabel, reason: `Could not randomize ${itemLabel}.` };
+    }
+
+    const settingTokens = settingLower.split(/[^a-z0-9]+/).filter(t => t.length >= 2);
+
+    // 1. Vibrating items
+    if (item.Asset.Archetype === "vibrating" && typeof VibratorModeDataLookup !== "undefined" && typeof VibratorModeSetOptionByName === "function") {
+        const vData = VibratorModeDataLookup[lookupKey];
+        if (vData?.options) {
+            let bestOpt: VibratingItemOption | undefined;
+            let bestScore = 0;
+            for (const opt of vData.options) {
+                if (InventoryBlockedOrLimited(target, item, `${vData.name}${opt.Property?.TypeRecord?.[vData.name] ?? ""}`)) continue;
+                const score = scoreExtendedOptionMatch(opt.Name, opt.Name, opt.Property?.Effect, settingLower, settingTokens);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestOpt = opt;
+                }
+            }
+            if (bestOpt) {
+                VibratorModeSetOptionByName(target, item, bestOpt.Name);
+                CharacterRefresh(target);
+                ChatRoomCharacterUpdate(target);
+                return { success: true, itemName: itemLabel, appliedConfig: bestOpt.Name };
+            }
+        }
+    }
+
+    // 2. Typed extended items
+    if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined" && typeof ExtendedItemSetOption === "function") {
+        const typedData = TypedItemDataLookup[lookupKey];
+        if (typedData?.options) {
+            const prevOpt = TypedItemFindPreviousOption(typedData, item);
+            const prefix = typedData.dialogPrefix?.option ?? `${lookupKey}`;
+            let bestOpt: TypedItemOption | undefined;
+            let bestScore = 0;
+
+            for (const opt of typedData.options) {
+                const typeKey = `${typedData.name}${opt.Property?.TypeRecord?.[typedData.name] ?? ""}`;
+                if (InventoryBlockedOrLimited(target, item, typeKey)) continue;
+                if (checkImpossibleOption(target, slot, opt.Property?.Block)) continue;
+                const displayLabel = getBcAssetText(`${prefix}${opt.Name}`, opt.Name);
+                const score = scoreExtendedOptionMatch(opt.Name, displayLabel, opt.Property?.Effect, settingLower, settingTokens);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestOpt = opt;
+                }
+            }
+
+            if (bestOpt) {
+                ExtendedItemSetOption(typedData, target, item, bestOpt, prevOpt, true, true);
+                const appliedLabel = getBcAssetText(`${prefix}${bestOpt.Name}`, bestOpt.Name);
+                return { success: true, itemName: itemLabel, appliedConfig: appliedLabel };
+            }
+
+            const avail = getExtendedItemAvailableOptionsText(target, item);
+            return {
+                success: false,
+                itemName: itemLabel,
+                reason: `No option on ${itemLabel} matched "${settingClean}". ${avail ?? ""}`.trim(),
+            };
+        }
+    }
+
+    // 3. Modular extended items (supports comma/semicolon-separated clauses & "Module: Option" syntax)
+    if (item.Asset.Archetype === "modular" && typeof ModularItemDataLookup !== "undefined" && typeof ExtendedItemSetOption === "function") {
+        const modData = ModularItemDataLookup[lookupKey];
+        if (modData?.modules && typeof ModularItemParseCurrent === "function") {
+            const modPrefix = modData.dialogPrefix?.module ?? `${lookupKey}Module`;
+            const optPrefix = modData.dialogPrefix?.option ?? `${lookupKey}Option`;
+
+            const clauses = settingClean.split(/[,;]+/).map(c => c.trim()).filter(Boolean);
+            const pendingUpdates: { mod: ModularItemModule; prevOpt: ModularItemOption; newOpt: ModularItemOption; modLabel: string; optLabel: string }[] = [];
+            const selectedModKeys = new Set<string>();
+
+            for (const clause of clauses) {
+                const colonParts = clause.split(/[:=]/);
+                const hasExplicitMod = colonParts.length >= 2;
+                const modQuery = hasExplicitMod ? colonParts[0].trim().toLowerCase() : clause.toLowerCase();
+                const optQuery = hasExplicitMod ? colonParts.slice(1).join(":").trim().toLowerCase() : clause.toLowerCase();
+                const optTokens = optQuery.split(/[^a-z0-9]+/).filter(t => t.length >= 2);
+                const modTokens = modQuery.split(/[^a-z0-9]+/).filter(t => t.length >= 2);
+
+                const currentIndices = ModularItemParseCurrent(modData, item.Property?.TypeRecord ?? null);
+
+                // Find best matching (module, option) across all modules for this clause
+                // (or update multiple modules when clause is a broad intent like "strict"/"tight")
+                const isBroadIntent = !hasExplicitMod && /\b(strict|tight|heavy|loose|light|open)\b/i.test(clause);
+
+                let bestSingle: { mod: ModularItemModule; prevOpt: ModularItemOption; newOpt: ModularItemOption; modLabel: string; optLabel: string; score: number } | undefined;
+
+                for (let mIdx = 0; mIdx < modData.modules.length; mIdx++) {
+                    const mod = modData.modules[mIdx];
+                    if (!mod?.Options || selectedModKeys.has(mod.Key)) continue;
+                    const modLabel = getBcAssetText(`${modPrefix}${mod.Name}`, mod.Name);
+                    const modLabelLower = modLabel.toLowerCase();
+                    const modNameLower = mod.Name.toLowerCase();
+                    const modMatch = modTokens.some(t => modLabelLower.includes(t) || modNameLower.includes(t));
+
+                    if (hasExplicitMod && !modMatch && !modLabelLower.includes(modQuery)) continue;
+
+                    const prevOpt = mod.Options[currentIndices[mIdx]] ?? mod.Options[0];
+                    let bestOptForMod: ModularItemOption | undefined;
+                    let bestOptLabel = "";
+                    let bestModScore = 0;
+
+                    for (const opt of mod.Options) {
+                        if (InventoryBlockedOrLimited(target, item, opt.Name)) continue;
+                        if (checkImpossibleOption(target, slot, opt.Property?.Block)) continue;
+                        const optLabel = getBcAssetText(`${optPrefix}${opt.Name}`, opt.Name);
+                        let score = scoreExtendedOptionMatch(opt.Name, optLabel, opt.Property?.Effect, optQuery, optTokens);
+                        if (score > 0 && modMatch) score += 200;
+                        if (score > bestModScore) {
+                            bestModScore = score;
+                            bestOptForMod = opt;
+                            bestOptLabel = optLabel;
+                        }
+                    }
+
+                    if (bestOptForMod && bestModScore > 0) {
+                        if (isBroadIntent) {
+                            if (bestOptForMod.Name !== prevOpt?.Name) {
+                                pendingUpdates.push({ mod, prevOpt, newOpt: bestOptForMod, modLabel, optLabel: bestOptLabel });
+                                selectedModKeys.add(mod.Key);
+                            }
+                        } else if (!bestSingle || bestModScore > bestSingle.score) {
+                            bestSingle = { mod, prevOpt, newOpt: bestOptForMod, modLabel, optLabel: bestOptLabel, score: bestModScore };
+                        }
+                    }
+                }
+
+                if (!isBroadIntent && bestSingle) {
+                    pendingUpdates.push(bestSingle);
+                    selectedModKeys.add(bestSingle.mod.Key);
+                }
+            }
+
+            if (pendingUpdates.length > 0) {
+                const changedLabels: string[] = [];
+                for (let i = 0; i < pendingUpdates.length; i++) {
+                    const u = pendingUpdates[i];
+                    const isLast = i === pendingUpdates.length - 1;
+                    ExtendedItemSetOption(modData, target, item, u.newOpt, u.prevOpt, isLast, isLast);
+                    changedLabels.push(`${u.modLabel}=${u.optLabel}`);
+                }
+                return { success: true, itemName: itemLabel, appliedConfig: changedLabels.join(", ") };
+            }
+
+            const avail = getExtendedItemAvailableOptionsText(target, item);
+            return {
+                success: false,
+                itemName: itemLabel,
+                reason: `No module/option on ${itemLabel} matched "${settingClean}".\n${avail ?? ""}`.trim(),
+            };
+        }
+    }
+
+    return { success: false, itemName: itemLabel, reason: `${itemLabel}'s extended type is not directly configurable.` };
+}
+
+const struggleProgressBySlot = new Map<string, number>();
+
+export function clearStruggleProgress(): void {
+    struggleProgressBySlot.clear();
+}
+
+/**
+ * Lets `Player` realistically attempt to struggle free from an unlocked restraint (using BC's
+ * StruggleStrengthGetDifficulty) or enter a PasswordPadlock guess from its hint.
+ */
+export function attemptSelfEscape(
+    itemIdentifier: string,
+    passwordGuess?: string
+): { escaped: boolean; unlocked: boolean; progress: number; description: string } {
+    const matches = findMatchingWornItems(Player, itemIdentifier);
+    if (matches.length === 0) {
+        return { escaped: false, unlocked: false, progress: 0, description: `You are not wearing any item matching "${itemIdentifier}".` };
+    }
+
+    // Prefer an item that isn't blocked by an outer restraint
+    const item = matches.find(i => !InventoryGroupIsBlocked(Player, i.Asset.Group.Name as AssetGroupItemName)) ?? matches[0];
+    const slot = item.Asset.Group.Name as AssetGroupItemName;
+    const itemLabel = item.Asset.Description || item.Asset.Name;
+    const actorName = Player.Nickname || Player.Name || "Player";
+
+    // Handle padlocks first
+    if (item.Property?.LockedBy) {
+        const lockType = item.Property.LockedBy;
+
+        // 1. PasswordPadlock guess
+        if (lockType === "PasswordPadlock" && passwordGuess && passwordGuess.trim().length > 0) {
+            const cleanGuess = passwordGuess.trim().toUpperCase();
+            const actualPassword = (item.Property.Password || "").trim().toUpperCase();
+            if (actualPassword && cleanGuess === actualPassword) {
+                InventoryUnlock(Player, slot);
+                CharacterRefresh(Player);
+                ChatRoomCharacterUpdate(Player);
+                return {
+                    escaped: false,
+                    unlocked: true,
+                    progress: 0,
+                    description: `*${actorName} entered "${cleanGuess}" and unlocked the PasswordPadlock on their ${itemLabel}!*`,
+                };
+            }
+            return {
+                escaped: false,
+                unlocked: false,
+                progress: 0,
+                description: `*${actorName} tried "${cleanGuess}" on the ${itemLabel}'s PasswordPadlock, but it stayed locked.*`,
+            };
+        }
+
+        // 2. Expired TimerPadlock or key-unlockable lock
+        const timerExpired = lockType === "TimerPadlock" && typeof item.Property.RemoveTimer === "number" && item.Property.RemoveTimer <= (typeof CurrentTime === "number" ? CurrentTime : Date.now());
+        if (timerExpired || (typeof DialogCanUnlock === "function" && DialogCanUnlock(Player, item))) {
+            InventoryUnlock(Player, slot);
+            CharacterRefresh(Player);
+            ChatRoomCharacterUpdate(Player);
+            return {
+                escaped: false,
+                unlocked: true,
+                progress: 0,
+                description: `*${actorName} unlocked the ${lockType} on their ${itemLabel}.*`,
+            };
+        }
+
+        const hintNote = lockType === "PasswordPadlock" && item.Property.Hint ? ` (Hint: "${item.Property.Hint}")` : "";
+        return {
+            escaped: false,
+            unlocked: false,
+            progress: 0,
+            description: `*${actorName} tugged uselessly at their ${itemLabel}, which is locked by a ${lockType}${hintNote}.*`,
+        };
+    }
+
+    // Unlocked item: check if another outer item blocks reaching it
+    if (InventoryGroupIsBlocked(Player, slot)) {
+        return {
+            escaped: false,
+            unlocked: false,
+            progress: struggleProgressBySlot.get(slot) ?? 0,
+            description: `*${actorName} squirmed in their ${itemLabel}, but another restraint blocks them from slipping it off.*`,
+        };
+    }
+
+    // Calculate realistic difficulty via BC's StruggleStrengthGetDifficulty
+    let difficulty = item.Difficulty ?? item.Asset.Difficulty ?? 0;
+    if (typeof StruggleStrengthGetDifficulty === "function") {
+        try {
+            difficulty = StruggleStrengthGetDifficulty(Player, item).difficulty;
+        } catch {}
+    }
+
+    // Show physical effort expression
+    if (typeof CharacterSetFacialExpression === "function") {
+        CharacterSetFacialExpression(Player, "Blush", difficulty >= 4 ? "High" : "Medium");
+        CharacterSetFacialExpression(Player, "Eyebrows", "Lowered");
+    }
+
+    // Very tight/impossible restraints (difficulty >= 8) cannot be solo-escaped easily
+    if (difficulty >= 8) {
+        ChatRoomCharacterUpdate(Player);
+        return {
+            escaped: false,
+            unlocked: false,
+            progress: struggleProgressBySlot.get(slot) ?? 0,
+            description: `*${actorName} strained desperately against their ${itemLabel}, but it's far too tight to slip free!*`,
+        };
+    }
+
+    const prevProgress = struggleProgressBySlot.get(slot) ?? 0;
+    const gain = Math.max(15, Math.min(100, Math.round(62 - difficulty * 7 + Math.random() * 18)));
+    const nextProgress = Math.min(100, prevProgress + gain);
+
+    if (nextProgress >= 100) {
+        struggleProgressBySlot.delete(slot);
+        const removed = removeItemFromGroup(Player, slot, true);
+        if (removed) {
+            return {
+                escaped: true,
+                unlocked: false,
+                progress: 100,
+                description: `*${actorName} struggled hard and managed to slip free from their ${itemLabel}!*`,
+            };
+        }
+    }
+
+    struggleProgressBySlot.set(slot, nextProgress);
+    ChatRoomCharacterUpdate(Player);
+    return {
+        escaped: false,
+        unlocked: false,
+        progress: nextProgress,
+        description: `*${actorName} struggled against their ${itemLabel} (loosened ${nextProgress}%).*`,
+    };
+}
+
 export interface MainActionDefinition {
     name: string;
     bcActivity: ActivityName;

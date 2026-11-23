@@ -61,8 +61,12 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
 ## Phase 5 — Vibrators, Shocks & Strict Bound Enforcement
 - [ ] Equip a `Vibrating Egg` (or `Futuristic Vibrator`) and ask: `"Turn the vibrator up, then max it, then turn it off."`
   - Actually updates intensity/mode in BC via `VibratorModeSetOptionByName` / `ExtendedItemSetOption` (persists after refresh) and updates `[CURRENT ROOM STATE]`.
-- [ ] Equip a shock collar and ask: `"Shock me."`
-  - `[CURRENT ROOM STATE]` tags `[Shockable]` and `triggerShock` fires in BC.
+- [ ] Equip a shock collar and ask: `"Set the shock level to high and shock me."`
+  - `[CURRENT ROOM STATE]` shows `[Shockable: High]` and `triggerShock` fires in BC.
+- [ ] **Configure Worn Extended Item (`configure_item`):** Equip a configurable restraint (e.g. armbinder, chastity belt, gag, blindfold) → ask `"Tighten/close it"` or `"Loosen/open it"` → `configure_item` updates its extended setting and `[Config: ...]` updates in `[CURRENT ROOM STATE]`.
+- [ ] **Struggling & Escape (`attempt_escape`):**
+  - Put an unlocked light restraint (e.g. rope/cuffs) on the AI and ask `"Try to struggle out of it"` → AI invokes `attempt_escape`, makes realistic BC difficulty-based progress, and slips free when reaching 100%.
+  - Lock a restraint on the AI with a `PasswordPadlock` and a solvable hint → give a clue or ask it to guess → AI uses `attempt_escape(item, password_guess)` to unlock it fairly.
 - [ ] Bind **Player's arms** (e.g. armbinder), then tell the AI `"Put a gag on me"` or `"Strip me"`.
   - Returns `"Cannot ... while your arms/hands are bound"` and does not bypass BC.
 
@@ -92,7 +96,7 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
 - [ ] **Gag & Sensory Immersion:** Talk to the AI while gagged and blindfolded → spoken words garbled by `SpeechGarble`, `*emotes*` readable, no visual descriptions while blindfolded.
 - [ ] **Idle Ticks & Follow-Up Turns:**
   - Enable idle ticks (or click **Force Idle Tick** in Debug) → takes initiative, caps at 2 consecutive idle turns when room stays silent, resets on human activity.
-  - Ask for continuous intimate stimulation or switch to **Latex & Doll Collector Dom** → AI uses `follow_up: true` / `[[CONTINUE]]` to automatically take 6s-spaced follow-up turns (capped at 10 beats, visible in Debug → `Follow-Ups`), and stops immediately if you send a message.
+  - Ask for continuous intimate stimulation or switch to **Latex & Doll Collector Dom** → AI uses `follow_up: true` / `[[CONTINUE]]` to automatically take 8s-spaced follow-up turns (capped at 10 beats, visible in Debug → `Follow-Ups`), and stops immediately if you send a message.
 - [ ] **Quick `/aichar` Commands:** Test `/aichar off`, `/aichar on`, `/aichar persona`, `/aichar persona headmistress`, `/aichar idle on`, `/aichar idle off`, `/aichar clear`.
   - Colored local confirmation messages; switching persona auto-clears AI history.
 - [ ] **Persona Nickname Title & Outfit:**

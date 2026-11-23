@@ -12,9 +12,12 @@ import {
 } from "@/utility/AppearanceDescriptionUtility";
 import {
     AllowedPoseName,
+    attemptSelfEscape,
     capturePlayerClothingBundle,
     changeVibrators,
     clearSavedStrippedClothes,
+    clearStruggleProgress,
+    configureWornItem,
     dressCharacterOutfit,
     EquipIntensityMode,
     EquipItemRequest,
@@ -37,6 +40,7 @@ import {
     restoreStrippedClothes,
     setCharacterExpression,
     setCharacterPose,
+    setShockDeviceLevel,
     stripCharacter,
     unlockWornItems,
 } from "@/utility/ItemUtility";
@@ -53,7 +57,7 @@ const ACTION_EVENT_DEBOUNCE_MS = 3500;
 const CONVERSATION_GRACE_MS = 60_000;
 const IDLE_CHECK_INTERVAL_MS = 10_000;
 const MAX_CONSECUTIVE_IDLE_TURNS = 2;
-const FOLLOW_UP_DELAY_MS = 6000;
+const FOLLOW_UP_DELAY_MS = 8000;
 const MAX_CONSECUTIVE_FOLLOWUPS = 10;
 
 // Sentinel the AI can reply with to indicate it deliberately chose not to respond to a forwarded
@@ -65,6 +69,8 @@ const CONTINUE_TOKEN = "[[CONTINUE]]";
 // Tool names
 const EQUIP_ITEMS_TOOL_NAME = "equip_items";
 const MANAGE_ITEMS_TOOL_NAME = "manage_items";
+const CONFIGURE_ITEM_TOOL_NAME = "configure_item";
+const ATTEMPT_ESCAPE_TOOL_NAME = "attempt_escape";
 const SET_POSE_TOOL_NAME = "set_pose";
 const SET_EXPRESSION_TOOL_NAME = "set_expression";
 const STRIP_CHARACTER_TOOL_NAME = "strip_character";
@@ -223,6 +229,7 @@ export class AiCharacterModule extends ModuleBase {
         this.lastRoomActivityTime = Date.now();
         this.lastRoomSnapshot = roomKey ? captureRoomItemSnapshot(ChatRoomCharacter) : undefined;
         clearSavedStrippedClothes();
+        clearStruggleProgress();
     }
 
     private cancelFollowUp(resetCounter: boolean = true): void {
@@ -846,7 +853,7 @@ export class AiCharacterModule extends ModuleBase {
                             },
                             follow_up: {
                                 type: "boolean",
-                                description: "Optional: set true ONLY if you plan to continue adding more restraint layers or testing on a follow-up turn ~6s later without waiting for the user.",
+                                description: "Optional: set true ONLY if you plan to continue adding more restraint layers or testing on a follow-up turn ~8s later without waiting for the user.",
                             },
                         },
                         required: ["target", "items"],
@@ -902,6 +909,34 @@ export class AiCharacterModule extends ModuleBase {
                             },
                         },
                         required: ["target", "action", "items"],
+                    },
+                },
+            });
+        }
+
+        // 2b. configure_item (gated by allowedActions.restrain — adjust already-worn extended items)
+        if (this.settings.allowedActions.restrain) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: CONFIGURE_ITEM_TOOL_NAME,
+                    description:
+                        "Adjust options/settings on an already-worn [Config: ...] extended item (e.g. modular chastity belts, armbinder suits, gags, blindfolds). " +
+                        "Pass `setting: 'list'` if you want to inspect the exact available modules and options on a complex item first.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            item: {
+                                type: "string",
+                                description: "Item name, BC slot (e.g. 'ItemPelvis', 'ItemArms'), or category (e.g. 'Chastity', 'Gags') of the worn extended item.",
+                            },
+                            setting: {
+                                type: "string",
+                                description: "Desired option(s) (e.g. 'closed', 'open', 'tight', 'Crotch Panel: Closed, Arms: Locked', 'random') or 'list' to see all valid modules & options.",
+                            },
+                        },
+                        required: ["target", "item", "setting"],
                     },
                 },
             });
@@ -1013,14 +1048,19 @@ export class AiCharacterModule extends ModuleBase {
                 type: "function",
                 function: {
                     name: INTERACT_DEVICE_TOOL_NAME,
-                    description: "Trigger a shock on a worn [Shockable] device or adjust vibration levels on worn vibrators.",
+                    description: "Trigger a shock on a worn [Shockable] device, adjust shock voltage level, or change vibration levels on worn vibrators.",
                     parameters: {
                         type: "object",
                         properties: {
                             target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                             action: {
                                 type: "string",
-                                enum: ["shock", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"],
+                                enum: ["shock", "set_shock_level", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"],
+                            },
+                            shock_level: {
+                                type: "string",
+                                enum: ["low", "medium", "high"],
+                                description: "Optional shock intensity for 'shock' or 'set_shock_level' ('low', 'medium', or 'high').",
                             },
                         },
                         required: ["target", "action"],
@@ -1075,7 +1115,7 @@ export class AiCharacterModule extends ModuleBase {
                             },
                             follow_up: {
                                 type: "boolean",
-                                description: "Optional: set true ONLY for continuous multi-beat actions (e.g. ongoing intimate/sexual stimulation building arousal, or counted discipline) to trigger an automatic follow-up turn ~6s later.",
+                                description: "Optional: set true ONLY for continuous multi-beat actions (e.g. ongoing intimate/sexual stimulation building arousal, or counted discipline) to trigger an automatic follow-up turn ~8s later.",
                             },
                         },
                         required: ["target", "action"],
@@ -1115,6 +1155,33 @@ export class AiCharacterModule extends ModuleBase {
             },
         });
 
+        // 8. attempt_escape (when selfTarget is enabled — struggle against worn restraints or guess PasswordPadlock)
+        if (this.settings.allowedActions.selfTarget !== false) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: ATTEMPT_ESCAPE_TOOL_NAME,
+                    description:
+                        "Attempt to physically struggle free from a restraint worn by YOU (respects BC difficulty and locks — may take multiple attempts to loosen), " +
+                        "OR enter a `password_guess` if the restraint is locked with a `PasswordPadlock` whose hint you want to solve.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            item: {
+                                type: "string",
+                                description: "Name, BC slot (e.g. 'ItemArms', 'ItemMouth'), or category of the worn restraint you are trying to escape/unlock.",
+                            },
+                            password_guess: {
+                                type: "string",
+                                description: "Optional code/word guess when trying to open a PasswordPadlock based on its hint.",
+                            },
+                        },
+                        required: ["item"],
+                    },
+                },
+            });
+        }
+
         return tools;
     }
 
@@ -1139,6 +1206,16 @@ export class AiCharacterModule extends ModuleBase {
                 fluids: rawFluids !== undefined ? (rawFluids === "None" ? null : (rawFluids as any)) : undefined,
             });
             return { outcomes: [res.description], broadcastToRoom: false };
+        }
+
+        if (call.name === ATTEMPT_ESCAPE_TOOL_NAME) {
+            if (this.settings.allowedActions.selfTarget === false) {
+                return { outcomes: ["Self-actions are disabled in addon settings."], broadcastToRoom: false };
+            }
+            const item = typeof call.arguments?.item === "string" ? call.arguments.item : "";
+            const passwordGuess = typeof call.arguments?.password_guess === "string" ? call.arguments.password_guess : undefined;
+            const res = attemptSelfEscape(item, passwordGuess);
+            return { outcomes: [res.description], broadcastToRoom: true };
         }
 
         if (call.name === LOAD_WARDROBE_TOOL_NAME) {
@@ -1313,6 +1390,22 @@ export class AiCharacterModule extends ModuleBase {
             return { outcomes: [`Unknown manage_items action: "${action}".`], broadcastToRoom: false };
         }
 
+        if (call.name === CONFIGURE_ITEM_TOOL_NAME) {
+            if (!this.settings.allowedActions.restrain) {
+                return { outcomes: ["Configuring restraints/items is disabled in addon settings."], broadcastToRoom: false };
+            }
+            const itemId = typeof call.arguments?.item === "string" ? call.arguments.item : "";
+            const setting = typeof call.arguments?.setting === "string" ? call.arguments.setting : "";
+            const res = configureWornItem(target, itemId, setting);
+            if (!res.success) {
+                return { outcomes: [res.reason || `Could not configure ${itemId}.`], broadcastToRoom: false };
+            }
+            return {
+                outcomes: [`*${actorName} adjusted ${res.itemName} on ${targetName} (${res.appliedConfig}).*`],
+                broadcastToRoom: true,
+            };
+        }
+
         if (call.name === SET_POSE_TOOL_NAME) {
             const pose = call.arguments?.pose as AllowedPoseName;
             const res = setCharacterPose(target, pose);
@@ -1362,11 +1455,31 @@ export class AiCharacterModule extends ModuleBase {
         }
 
         if (call.name === INTERACT_DEVICE_TOOL_NAME) {
+            if (this.settings.allowedActions.devices === false) {
+                return { outcomes: ["Device interaction is disabled in addon settings."], broadcastToRoom: false };
+            }
             const action = call.arguments?.action;
+            const rawLevel = typeof call.arguments?.shock_level === "string" ? call.arguments.shock_level.toLowerCase() : undefined;
+            const mappedLevel: 0 | 1 | 2 | undefined = rawLevel === "low" ? 0 : rawLevel === "medium" ? 1 : rawLevel === "high" ? 2 : undefined;
+
+            if (action === "set_shock_level") {
+                const level = mappedLevel ?? 1;
+                const updated = setShockDeviceLevel(target, level);
+                if (updated.length > 0) {
+                    const label = level === 0 ? "Low" : level === 1 ? "Medium" : "High";
+                    return { outcomes: [`*${actorName} set the shock level on ${targetName}'s shock device to ${label}.*`], broadcastToRoom: true };
+                }
+                return { outcomes: [`Failed to set shock level on ${targetName}: no worn shockable device found.`], broadcastToRoom: false };
+            }
+
             if (action === "shock") {
+                if (mappedLevel !== undefined) {
+                    setShockDeviceLevel(target, mappedLevel);
+                }
                 const success = triggerShock(target);
                 if (success) {
-                    return { outcomes: [`*A shock was delivered to ${targetName}'s shock device by ${actorName}.*`], broadcastToRoom: true };
+                    const lvlNote = rawLevel ? ` (${rawLevel})` : "";
+                    return { outcomes: [`*A${lvlNote} shock was delivered to ${targetName}'s shock device by ${actorName}.*`], broadcastToRoom: true };
                 }
                 return { outcomes: [`Failed to shock ${targetName}: no worn shockable device found.`], broadcastToRoom: false };
             } else if (typeof action === "string" && action.startsWith("vibe_")) {
@@ -1434,14 +1547,14 @@ export class AiCharacterModule extends ModuleBase {
                 "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Remember: `unlock` ONLY removes the padlock (the item stays on); use `remove` (for unlocked items) or `unlock_and_remove` (for locked items) to actually take an item off. Leave `locked: false` by default unless you intentionally want to lock items.",
                 "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.",
                 allowSelfTarget
-                    ? "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, and use `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)."
+                    ? "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, `attempt_escape` to genuinely try struggling out of unlocked restraints or guess a `PasswordPadlock` hint, and `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)."
                     : "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions.",
             ];
             if (allowSelfTarget) {
                 toolLines.push("- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate.");
             }
             if (this.settings.followUpEnabled !== false) {
-                toolLines.push(`- Continuous follow-up turns: By default, wait for the other player to reply after each turn. ONLY when the scene genuinely calls for immediate continuous pacing without waiting (such as continuous intimate/sexual stimulation building toward climax, multi-turn restraint layering across \`Open restraint slots\`, or rapid counted discipline), pass \`follow_up: true\` or end your reply with \`${CONTINUE_TOKEN}\` to take another beat ~6s later (automatically capped at ${MAX_CONSECUTIVE_FOLLOWUPS} beats).`);
+                toolLines.push(`- Continuous follow-up turns: By default, wait for the other player to reply after each turn. ONLY when the scene genuinely calls for immediate continuous pacing without waiting (such as continuous intimate/sexual stimulation building toward climax, multi-turn restraint layering across \`Open restraint slots\`, or rapid counted discipline), pass \`follow_up: true\` or end your reply with \`${CONTINUE_TOKEN}\` to take another beat ~8s later (automatically capped at ${MAX_CONSECUTIVE_FOLLOWUPS} beats).`);
             }
             parts.push(toolLines.join("\n"));
         }
@@ -1627,6 +1740,7 @@ export class AiCharacterModule extends ModuleBase {
         this.recentEquippedItems = [];
         this.pendingInputs = [];
         this.cancelFollowUp(true);
+        clearStruggleProgress();
         this.consecutiveIdleTurns = 0;
         this.lastActiveSpeaker = undefined;
         this.lastLatencyMs = undefined;

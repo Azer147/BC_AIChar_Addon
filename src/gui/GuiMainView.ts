@@ -7,9 +7,10 @@ import { isPlayerHaveRemoteAccess } from "@/models/RemoteAccessSettings";
 import { GuiAboutView } from "./GuiAboutView";
 import { GuiGeneralSettingsView } from "./GuiGeneralSettingsView";
 import { GuiAiCharacterSettingsView } from "./GuiAiCharacterSettingsView";
+import { GuiPersonasView } from "./GuiPersonasView";
 import StorageManager from "@/utility/StorageManager";
 
-type TabName = "Dashboard" | "AI Character" | "General Settings" | "Remote Access Settings" | "About" | "Debug";
+export type TabName = "Dashboard" | "Personas" | "AI Rules & Connection" | "General Settings" | "Remote Access Settings" | "About" | "Debug";
 
 export interface TabConfig {
     render: (parent: HTMLDivElement, C: OtherCharacter | PlayerCharacter) => GuiViewBase | undefined;
@@ -21,21 +22,25 @@ export class GuiMainView {
     private static container: HTMLDivElement | null = null;
     private static contentArea: HTMLDivElement | null = null;
     private static sideBar: HTMLDivElement | undefined;
+    private static statusBadge: HTMLSpanElement | undefined;
     private static currentTab: TabName = "Dashboard";
     private static currentTabView: GuiViewBase | undefined;
     private static currentMemberNumber: number | undefined;
 
     private static readonly tabRegistry: Record<TabName, TabConfig> = {
-        "Dashboard": {render: (parent, C) => { return new GuiDashboardView(parent, C) as GuiViewBase; }},
-        "AI Character": {render: (parent, C) => { return new GuiAiCharacterSettingsView(parent, C) as GuiViewBase; },
-                showCondition: (C) => { return C.IsPlayer()}},
+        "Dashboard": {render: (parent, C) => { return new GuiDashboardView(parent, C) as GuiViewBase; },
+                showCondition: (C) => { return C.IsPlayer(); }},
+        "Personas": {render: (parent, C) => { return new GuiPersonasView(parent, C) as GuiViewBase; },
+                showCondition: (C) => { return C.IsPlayer(); }},
+        "AI Rules & Connection": {render: (parent, C) => { return new GuiAiCharacterSettingsView(parent, C) as GuiViewBase; },
+                showCondition: (C) => { return C.IsPlayer(); }},
         "General Settings": {render: (parent, C) => { return new GuiGeneralSettingsView(parent, C) as GuiViewBase; }},
         "Remote Access Settings": {render: (parent, C) => { return new GuiRemoteAccessSettingsView(parent, C) as GuiViewBase; },
                 showCondition: (C) => {return (isPlayerHaveRemoteAccess(C, C.AIChar?.RemoteAccessSettings?.remoteAccessSettingsPermission));}},
         "About": {render: (parent, C) => { return new GuiAboutView(parent, C) as GuiViewBase; },
-                showCondition: (C) => { return C.IsPlayer()}},
+                showCondition: (C) => { return C.IsPlayer(); }},
         "Debug": {render: (parent, C) => { return new GuiDebugView(parent, C) as GuiViewBase; },
-                showCondition: (C) => { return C.IsPlayer()}},
+                showCondition: (C) => { return C.IsPlayer(); }},
     };
 
     public static toggleUi(C: OtherCharacter | PlayerCharacter) {
@@ -46,7 +51,7 @@ export class GuiMainView {
         if (this.container) this.Hide();
         this.currentMemberNumber = C.MemberNumber;
 
-        this.currentTab = "Dashboard";
+        this.currentTab = C.IsPlayer() ? "Dashboard" : "General Settings";
         this.container = document.createElement("div");
         this.container.id = "aichar-overlay-container";
         this.container.className = "aichar-overlay-container";
@@ -64,6 +69,7 @@ export class GuiMainView {
 
         this.updateInterval = setInterval(() => {
             if (this.currentTabView) this.currentTabView.update();
+            this.refreshHeaderBadge();
         }, 1000);
     }
 
@@ -72,9 +78,32 @@ export class GuiMainView {
             this.currentMemberNumber = undefined;
             if (this.currentTabView) this.currentTabView.unload();
             this.currentTabView = undefined;
+            this.statusBadge = undefined;
             this.container.remove();
             this.container = null;
             clearInterval(this.updateInterval);
+        }
+    }
+
+    public static navigateTo(C: OtherCharacter | PlayerCharacter, tabName: TabName) {
+        if (!this.container) return;
+        this.changeCurrentPage(C, tabName);
+    }
+
+    public static refreshHeaderBadge() {
+        if (!this.statusBadge) return;
+        const ai = StorageManager.getAiCharacterSettings();
+        const active = ai.characters.find(c => c.id === ai.activeCharacterId);
+        if (ai.enable) {
+            this.statusBadge.innerText = `AI: ON (${active?.name ?? ai.activeCharacterId})`;
+            this.statusBadge.style.background = "rgba(76, 175, 80, 0.2)";
+            this.statusBadge.style.borderColor = "var(--aichar-success)";
+            this.statusBadge.style.color = "#81c784";
+        } else {
+            this.statusBadge.innerText = "AI: OFF";
+            this.statusBadge.style.background = "rgba(255, 255, 255, 0.06)";
+            this.statusBadge.style.borderColor = "var(--aichar-border)";
+            this.statusBadge.style.color = "var(--aichar-text-muted)";
         }
     }
 
@@ -98,6 +127,7 @@ export class GuiMainView {
         if (this.container) {
             this.changeCurrentPage(C, this.currentTab);
         }
+        this.refreshHeaderBadge();
     }
 
     private static changeCurrentPage(C: OtherCharacter | PlayerCharacter, tabName: TabName, customRender?: (parent: HTMLDivElement, C: OtherCharacter | PlayerCharacter) => GuiViewBase | undefined) {
@@ -110,7 +140,7 @@ export class GuiMainView {
         if (tab && (!tab.showCondition || tab.showCondition(C))) {
             this.currentTab = tabName;
         } else {
-            this.currentTab = "Dashboard"; // Default to Dashboard else
+            this.currentTab = C.IsPlayer() ? "Dashboard" : "General Settings";
             customRender = undefined; // Page wanted not available, nullify customRender in this case
         }
         // Render new page
@@ -136,17 +166,33 @@ export class GuiMainView {
         const titleBar = document.createElement("div");
         titleBar.className = "aichar-title-bar";
 
+        const titleLeft = document.createElement("div");
+        titleLeft.style.display = "flex";
+        titleLeft.style.alignItems = "center";
+        titleLeft.style.gap = "0.8em";
+
         const title = document.createElement("h2");
         title.style.margin = "0";
         title.style.fontSize = "1.2em";
-        //title.innerHTML = `AI Character Mod - <span style="color: #2196F3;">${targetName}</span>`;
-        title.innerHTML = `AI Character Mod (Alpha Test Version) - ${C.Name}`;
+        title.innerText = `AI Character Mod - ${C.Name}`;
+        titleLeft.appendChild(title);
+
+        if (C.IsPlayer()) {
+            const badge = document.createElement("span");
+            badge.style.fontSize = "0.78em";
+            badge.style.fontWeight = "600";
+            badge.style.padding = "0.2em 0.6em";
+            badge.style.borderRadius = "999px";
+            badge.style.border = "1px solid var(--aichar-border)";
+            this.statusBadge = badge;
+            this.refreshHeaderBadge();
+            titleLeft.appendChild(badge);
+        }
 
         const closeBtn = document.createElement("button");
         closeBtn.className = "aichar-close-btn";
         closeBtn.innerText = "✕";
         closeBtn.onclick = () => this.Hide();
-
 
         const btnGroup = document.createElement("div");
         btnGroup.style.display = "flex";
@@ -155,24 +201,18 @@ export class GuiMainView {
         // Only add refresh button for other character
         if (C.MemberNumber && !C.IsPlayer()) {
             const refreshBtn = document.createElement("button");
-            //refreshBtn.className = "aichar-refresh-btn";
             refreshBtn.className = "aichar-close-btn";
             refreshBtn.innerText = "↻";
             refreshBtn.onclick = () => {
-                // Disable button to prevent request abuse
                 refreshBtn.disabled = true;
                 refreshBtn.style.opacity = "0.5";
 
-                // Ask for setting update
                 if (C.MemberNumber) {
                     RemoteModule.requestCharacterAICharSettings(C.MemberNumber).then(() => {
-                        // Not needed anymore: doFullUpdate is auto called when we receive new settings from OtherChar
-                        //GuiMainView.doFullUpdate(C);
                     }).catch(() => {
                     });
                 }
 
-                // Re-enable button after 5sec
                 setTimeout(() => {
                     refreshBtn.disabled = false;
                     refreshBtn.style.opacity = "1";
@@ -182,7 +222,7 @@ export class GuiMainView {
         }
         btnGroup.appendChild(closeBtn);
 
-        titleBar.appendChild(title);
+        titleBar.appendChild(titleLeft);
         titleBar.appendChild(btnGroup);
         this.container.appendChild(titleBar);
     }
@@ -212,7 +252,6 @@ export class GuiMainView {
 
         sidebar.innerHTML = "";
         tabNames.forEach(tabName => {
-            // Hide tab depending of showCondition
             const tabConfig = this.tabRegistry[tabName];
             if (tabConfig.showCondition && !tabConfig.showCondition(C)) {
                 return;
@@ -225,7 +264,7 @@ export class GuiMainView {
 
             btn.onclick = () => {
                 this.changeCurrentPage(C, tabName);
-             };
+            };
 
             sidebar.appendChild(btn);
         });

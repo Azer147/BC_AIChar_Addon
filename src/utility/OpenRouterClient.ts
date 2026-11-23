@@ -40,12 +40,20 @@ export interface OpenRouterCompletionResult {
 
 // Fallback parser for DeepSeek DSML tool-call markup that some OpenRouter providers leak into
 // `message.content` instead of converting into OpenAI-style `message.tool_calls`.
-// Handles any wrapper tag (<｜DSML｜ calls>, <｜DSML｜function_calls>, <｜DSML｜tool_calls>, bare invokes,
-// or malformed/unclosed DSML tags) and strips all DSML markup so it never leaks into BC chat.
+// Handles fullwidth/ASCII bar variants, single/double quotes, multi-invoke wrappers, and truncated/unclosed tags.
+const DSML_BAR = "[｜|│┃∣¦]";
+const DSML_MARKER_REGEX = new RegExp(`${DSML_BAR}\\s*DSML\\s*${DSML_BAR}|<\\/?function_calls>|<｜tool[_\\s]calls`, "i");
+
 function extractDsmlToolCalls(text: string): { cleanedText: string; toolCalls: OpenRouterToolCall[] } {
     const toolCalls: OpenRouterToolCall[] = [];
-    const invokeRegex = /<[｜|]\s*DSML\s*[｜|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/[｜|]\s*DSML\s*[｜|]\s*invoke>/gi;
-    const paramRegex = /<[｜|]\s*DSML\s*[｜|]\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>([\s\S]*?)<\/[｜|]\s*DSML\s*[｜|]\s*parameter>/gi;
+    const invokeRegex = new RegExp(
+        `<(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?invoke\\s+name=["']([^"']+)["'][^>]*>([\\s\\S]*?)<\\/(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?invoke>`,
+        "gi"
+    );
+    const paramRegex = new RegExp(
+        `<(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?parameter\\s+name=["']([^"']+)["'](?:\\s+string=["'](true|false)["'])?[^>]*>([\\s\\S]*?)<\\/(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?parameter>`,
+        "gi"
+    );
 
     let callIndex = 0;
     let invokeMatch: RegExpExecArray | null;
@@ -90,11 +98,23 @@ function extractDsmlToolCalls(text: string): { cleanedText: string; toolCalls: O
         });
     }
 
-    // Strip complete DSML blocks, invoke blocks, and any leftover/unclosed DSML tags from content.
-    let cleanedText = text
-        .replace(/<[｜|]\s*DSML\s*[｜|][^>]*>[\s\S]*?<\/[｜|]\s*DSML\s*[｜|][^>]*>/gi, "")
-        .replace(/<[｜|]\s*DSML\s*[｜|][\s\S]*$/gi, "")
-        .replace(/<\/?[｜|]\s*DSML\s*[｜|][^>]*>/gi, "")
+    // Strip all invoke blocks first, then outer DSML/function_calls wrappers, then any unclosed/leftover tags.
+    const dsmlInvokeStrip = new RegExp(
+        `<(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?invoke\\b[\\s\\S]*?<\\/(?:${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*)?invoke>`,
+        "gi"
+    );
+    const dsmlWrapperStrip = new RegExp(
+        `<${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*(?:(?:function_|tool_)?calls)\\b[^>]*>[\\s\\S]*?<\\/${DSML_BAR}\\s*DSML\\s*${DSML_BAR}\\s*(?:(?:function_|tool_)?calls)>`,
+        "gi"
+    );
+    const dsmlTruncatedStrip = new RegExp(`<${DSML_BAR}\\s*DSML\\s*${DSML_BAR}[\\s\\S]*$`, "gi");
+    const dsmlAnyTagStrip = new RegExp(`<\\/?${DSML_BAR}\\s*DSML\\s*${DSML_BAR}[^>]*>|<\\/?function_calls>|<\\/?invoke[^>]*>|<\\/?parameter[^>]*>`, "gi");
+
+    const cleanedText = text
+        .replace(dsmlInvokeStrip, "")
+        .replace(dsmlWrapperStrip, "")
+        .replace(dsmlTruncatedStrip, "")
+        .replace(dsmlAnyTagStrip, "")
         .trim();
 
     return { cleanedText, toolCalls };
@@ -163,8 +183,8 @@ export async function requestChatCompletion(apiKey: string, model: string, syste
         });
     }
 
-    // Parse & strip any leaked DeepSeek DSML tool-call blocks from `content`.
-    if (rawContent && /[｜|]DSML[｜|]/i.test(rawContent)) {
+    // Parse & strip any leaked DeepSeek DSML / XML tool-call blocks from `content`.
+    if (rawContent && DSML_MARKER_REGEX.test(rawContent)) {
         const dsml = extractDsmlToolCalls(rawContent);
         rawContent = dsml.cleanedText.length > 0 ? dsml.cleanedText : undefined;
         if (dsml.toolCalls.length > 0 && tools.length > 0) {
