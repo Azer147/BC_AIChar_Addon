@@ -95,5 +95,11 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
   - Ask for continuous intimate stimulation or switch to **Latex & Doll Collector Dom** → AI uses `follow_up: true` / `[[CONTINUE]]` to automatically take 6s-spaced follow-up turns (capped at 10 beats, visible in Debug → `Follow-Ups`), and stops immediately if you send a message.
 - [ ] **Quick `/aichar` Commands:** Test `/aichar off`, `/aichar on`, `/aichar persona`, `/aichar persona headmistress`, `/aichar idle on`, `/aichar idle off`, `/aichar clear`.
   - Colored local confirmation messages; switching persona auto-clears AI history.
+- [ ] **Persona Nickname Title & Outfit:**
+  - In **AI Character**, set a **Nickname Title** (e.g. `Mistress`) and select a **Persona Outfit (Wardrobe)** on a persona.
+  - Turn AI **ON** → nickname changes to `<Title> <Original Nickname/Name>` and Wardrobe outfit loads automatically.
+  - Switch to a persona without a title/outfit → reverts to original nickname (or empty) and original clothes.
+  - Turn AI **OFF** (or `/aichar off`) while on a persona with title/outfit → reverts nickname and original clothes.
+  - Delete/rename the assigned Wardrobe slot in BC and reopen **AI Character** (or switch to it) → falls back cleanly to `No changes`.
 - [ ] **Room Change Reset:** Leave room and join another → `Memory: 0 messages in context`, room name updated, stripped-clothes snapshot cleared.
 - [ ] **Rolling Scene Summary:** Run a long conversation (>24 messages) → check **Debug → Live `[CURRENT ROOM STATE]` Preview** for `[SCENE SUMMARY SO FAR]` above `[CURRENT ROOM STATE]`.

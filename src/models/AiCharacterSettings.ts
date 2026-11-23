@@ -3,6 +3,18 @@ export interface AiCharacterPersona {
     id: string;
     name: string;
     characterPrompt: string;
+    // Optional title prefix prepended to original nickname/Name when AI is active (e.g. "Mistress").
+    nicknameTitle?: string;
+    // Optional named BC Wardrobe outfit loaded when this persona is active ("" = no changes).
+    wardrobeOutfit?: string;
+}
+
+export interface PersonaBackupState {
+    hasNicknameBackup: boolean;
+    originalNickname: string;
+    hasOutfitBackup: boolean;
+    originalClothingBundle: any[];
+    appliedWardrobeOutfit: string;
 }
 
 export interface AiCharacterSettings {
@@ -37,6 +49,8 @@ export interface AiCharacterSettings {
     // Allow AI to schedule a brief follow-up turn (4-5s later, capped) for continuous actions
     // like intimate stimulation or multi-step restraint layering.
     followUpEnabled: boolean;
+    // Persisted backup of original nickname and clothing before persona overrides are applied.
+    personaBackup: PersonaBackupState;
 }
 
 export const DefaultAiCharacterPersonaId = "dom";
@@ -216,6 +230,13 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
     idleEnabled: false,
     idleIntervalSeconds: 90,
     followUpEnabled: true,
+    personaBackup: {
+        hasNicknameBackup: false,
+        originalNickname: "",
+        hasOutfitBackup: false,
+        originalClothingBundle: [],
+        appliedWardrobeOutfit: "",
+    },
 }
 
 // The whole AiCharacterModule subtree (API key, model, prompt, enable) must never be settable

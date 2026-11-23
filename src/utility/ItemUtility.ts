@@ -1863,6 +1863,64 @@ export function loadPlayerWardrobeOutfit(outfitName: string): { success: boolean
     return { success: true, outfitName: match.name };
 }
 
+/**
+ * Captures Player's current clothing items as a serializable AppearanceBundle (excluding body parts and restraints).
+ */
+export function capturePlayerClothingBundle(): any[] {
+    if (typeof ServerAppearanceBundle !== "function" || !Array.isArray(Player.Appearance)) {
+        return [];
+    }
+    const keepCosplay = Player.OnlineSharedSettings?.BlockBodyCosplay;
+    const clothes = Player.Appearance.filter(item =>
+        item.Asset && isClothe(item) && !(keepCosplay && isCosplay(item))
+    );
+    return ServerAppearanceBundle(clothes);
+}
+
+/**
+ * Restores Player's clothing from a previously captured AppearanceBundle while preserving
+ * current body parts and any worn or locked restraints.
+ */
+export function restorePlayerClothingBundle(clothingBundle: any[]): boolean {
+    if (typeof ServerAppearanceLoadFromBundle !== "function" || typeof ServerAppearanceBundle !== "function") {
+        return false;
+    }
+
+    const clothingGroups = new Set<string>(
+        (typeof AssetGroup !== "undefined" ? AssetGroup : [])
+            .filter(g => g.Clothing)
+            .map(g => g.Name)
+    );
+    const keepCosplay = Player.OnlineSharedSettings?.BlockBodyCosplay;
+
+    const preserved = Player.Appearance.filter(item => {
+        if (!item.Asset) return true;
+        if (keepCosplay && isCosplay(item)) return true;
+        if (!isClothe(item)) return true;
+        const grp = item.Asset.Group.Name as AssetGroupItemName;
+        if (item.Property?.LockedBy || InventoryGroupIsBlocked(Player, grp)) return true;
+        return false;
+    });
+
+    const preservedGroups = new Set(preserved.map(i => i.Asset?.Group.Name).filter(Boolean));
+    const restoredClothes: AppearanceBundle = (Array.isArray(clothingBundle) ? clothingBundle : []).filter((b: any) =>
+        b &&
+        clothingGroups.has(b.Group) &&
+        !preservedGroups.has(b.Group as AssetGroupName) &&
+        !InventoryGroupIsBlocked(Player, b.Group as AssetGroupItemName)
+    ) as AppearanceBundle;
+
+    const mergedBundle: AppearanceBundle = [
+        ...ServerAppearanceBundle(preserved),
+        ...restoredClothes,
+    ];
+    ServerAppearanceLoadFromBundle(Player, Player.AssetFamily, mergedBundle, Player.MemberNumber);
+    if (typeof CharacterLoadCanvas === "function") CharacterLoadCanvas(Player);
+    CharacterRefresh(Player);
+    ChatRoomCharacterUpdate(Player);
+    return true;
+}
+
 const VIBRATOR_MODE_BY_INTENSITY: Record<number, VibratorMode> = {
     [-1]: "Off",
     0: "Low",

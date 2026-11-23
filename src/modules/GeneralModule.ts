@@ -42,6 +42,7 @@ export class GeneralModule extends ModuleBase {
                 if (sub === "on") {
                     aiSettings.enable = true;
                     StorageManager.saveSettings();
+                    aiModule?.syncPersonaOverrides();
                     sendLocalMessage("AIChar: AI enabled.", ChatColor.Green);
                     return;
                 }
@@ -49,6 +50,7 @@ export class GeneralModule extends ModuleBase {
                 if (sub === "off" || sub === "pause") {
                     aiSettings.enable = false;
                     StorageManager.saveSettings();
+                    aiModule?.syncPersonaOverrides();
                     sendLocalMessage("AIChar: AI paused/disabled.", ChatColor.Yellow);
                     return;
                 }
@@ -95,6 +97,7 @@ export class GeneralModule extends ModuleBase {
                         aiSettings.activeCharacterId = match.id;
                         StorageManager.saveSettings();
                         aiModule?.clearSessionHistory();
+                        aiModule?.syncPersonaOverrides();
                     }
                     sendLocalMessage(`AIChar: Switched active persona to "${match.name}" (history cleared).`, ChatColor.Green);
                     return;

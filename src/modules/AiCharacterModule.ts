@@ -12,6 +12,7 @@ import {
 } from "@/utility/AppearanceDescriptionUtility";
 import {
     AllowedPoseName,
+    capturePlayerClothingBundle,
     changeVibrators,
     clearSavedStrippedClothes,
     dressCharacterOutfit,
@@ -32,6 +33,7 @@ import {
     performCharacterAction,
     removeBatchItems,
     resolveAndEquipItems,
+    restorePlayerClothingBundle,
     restoreStrippedClothes,
     setCharacterExpression,
     setCharacterPose,
@@ -1636,6 +1638,119 @@ export class AiCharacterModule extends ModuleBase {
         this.lastPrompt = undefined;
         this.lastActionLog = undefined;
         this.lastRawResponse = undefined;
+    }
+
+    /**
+     * Applies or reverts the active persona's optional nickname title and BC Wardrobe outfit
+     * whenever AI enable state or active persona changes.
+     */
+    public syncPersonaOverrides(): void {
+        const backup = this.settings.personaBackup ?? {
+            hasNicknameBackup: false,
+            originalNickname: "",
+            hasOutfitBackup: false,
+            originalClothingBundle: [],
+            appliedWardrobeOutfit: "",
+        };
+        this.settings.personaBackup = backup;
+
+        let backupChanged = false;
+
+        if (!this.settings.enable) {
+            this.cancelFollowUp(true);
+            this.pendingInputs = [];
+
+            if (backup.hasNicknameBackup) {
+                this.applyNicknameSafely(backup.originalNickname);
+                backup.hasNicknameBackup = false;
+                backup.originalNickname = "";
+                backupChanged = true;
+            }
+            if (backup.hasOutfitBackup) {
+                restorePlayerClothingBundle(backup.originalClothingBundle);
+                backup.hasOutfitBackup = false;
+                backup.originalClothingBundle = [];
+                backup.appliedWardrobeOutfit = "";
+                backupChanged = true;
+            }
+            if (backupChanged) StorageManager.saveSettings();
+            return;
+        }
+
+        const activePersona = this.settings.characters.find(c => c.id === this.settings.activeCharacterId);
+
+        // 1. Nickname title ("title + original nickname/Name")
+        const title = (activePersona?.nicknameTitle ?? "").trim();
+        if (title.length > 0) {
+            if (!backup.hasNicknameBackup) {
+                backup.originalNickname = Player.Nickname || "";
+                backup.hasNicknameBackup = true;
+                backupChanged = true;
+            }
+            const baseName = (backup.originalNickname.trim() || Player.Name || "").trim();
+            const combined = baseName ? `${title} ${baseName}` : title;
+            const targetNick = combined.slice(0, 20).trim();
+            if ((Player.Nickname || "") !== targetNick) {
+                this.applyNicknameSafely(targetNick);
+            }
+        } else if (backup.hasNicknameBackup) {
+            this.applyNicknameSafely(backup.originalNickname);
+            backup.hasNicknameBackup = false;
+            backup.originalNickname = "";
+            backupChanged = true;
+        }
+
+        // 2. Wardrobe outfit (fallback to "" if outfit no longer exists)
+        let targetOutfit = (activePersona?.wardrobeOutfit ?? "").trim();
+        if (targetOutfit.length > 0) {
+            const slots = getNamedPlayerWardrobeSlots();
+            const exact = slots.find(s => s.name === targetOutfit) ?? slots.find(s => s.name.toLowerCase() === targetOutfit.toLowerCase());
+            if (!exact) {
+                // Fallback to "No changes" if the saved outfit was deleted/renamed in BC Wardrobe
+                if (activePersona) activePersona.wardrobeOutfit = "";
+                targetOutfit = "";
+                backupChanged = true;
+            } else {
+                targetOutfit = exact.name;
+            }
+        }
+
+        if (targetOutfit.length > 0) {
+            if (!backup.hasOutfitBackup) {
+                backup.originalClothingBundle = capturePlayerClothingBundle();
+                backup.hasOutfitBackup = true;
+                backupChanged = true;
+            }
+            if (backup.appliedWardrobeOutfit !== targetOutfit) {
+                const res = loadPlayerWardrobeOutfit(targetOutfit);
+                if (res.success) {
+                    backup.appliedWardrobeOutfit = res.outfitName ?? targetOutfit;
+                    backupChanged = true;
+                }
+            }
+        } else if (backup.hasOutfitBackup) {
+            restorePlayerClothingBundle(backup.originalClothingBundle);
+            backup.hasOutfitBackup = false;
+            backup.originalClothingBundle = [];
+            backup.appliedWardrobeOutfit = "";
+            backupChanged = true;
+        }
+
+        if (backupChanged) {
+            StorageManager.saveSettings();
+        }
+    }
+
+    private applyNicknameSafely(nick: string): void {
+        if (typeof CharacterSetNickname !== "function") return;
+        if (typeof CharacterCanChangeNickname === "function" && !CharacterCanChangeNickname(Player)) {
+            console.warn("AIChar: Cannot change nickname right now (locked in BC).");
+            return;
+        }
+        const status = CharacterSetNickname(Player, nick);
+        if (status !== null && nick !== "") {
+            console.warn(`AIChar: CharacterSetNickname("${nick}") returned status: ${status}`);
+        }
     }
 
     private formatPromptForDebug(systemPrompt: string, history: OpenRouterChatMessage[], tools: OpenRouterTool[]): string {

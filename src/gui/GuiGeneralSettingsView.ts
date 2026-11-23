@@ -103,6 +103,7 @@ export class GuiGeneralSettingsView extends GuiViewBase {
             onChange: (value: boolean) => {
                 aiCharacterSettings.enable = value;
                 this.shouldSaveSetting = true;
+                ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
             }
         };
         const FIELD_API_KEY: GuiFormField = {
@@ -137,7 +138,9 @@ export class GuiGeneralSettingsView extends GuiViewBase {
                 if (aiCharacterSettings.activeCharacterId !== value) {
                     aiCharacterSettings.activeCharacterId = value;
                     this.shouldSaveSetting = true;
-                    ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.clearSessionHistory();
+                    const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                    ai?.clearSessionHistory();
+                    ai?.syncPersonaOverrides();
                 }
             }
         };
