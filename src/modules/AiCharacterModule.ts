@@ -13,18 +13,25 @@ import {
 import {
     AllowedPoseName,
     changeVibrators,
+    clearSavedStrippedClothes,
     EquipIntensityMode,
     EquipItemRequest,
+    FACIAL_MOODS,
+    FacialMoodName,
+    getNamedPlayerWardrobeSlots,
     INTIMATE_ACTION_NAMES,
     ITEM_CATEGORIES,
     ITEM_THEMES,
     ItemCategoryName,
     ItemThemeName,
+    loadPlayerWardrobeOutfit,
     lockWornItems,
     PadlockType,
     performCharacterAction,
     removeBatchItems,
     resolveAndEquipItems,
+    restoreStrippedClothes,
+    setCharacterExpression,
     setCharacterPose,
     stripCharacter,
     unlockWornItems,
@@ -47,11 +54,13 @@ const MAX_CONSECUTIVE_IDLE_TURNS = 2;
 // message that wasn't directed at it - distinct from a real empty/failed API response.
 const NO_REPLY_TOKEN = "[[NO_REPLY]]";
 
-// Tool names (6 orthogonal tools)
+// Tool names
 const EQUIP_ITEMS_TOOL_NAME = "equip_items";
 const MANAGE_ITEMS_TOOL_NAME = "manage_items";
 const SET_POSE_TOOL_NAME = "set_pose";
+const SET_EXPRESSION_TOOL_NAME = "set_expression";
 const STRIP_CHARACTER_TOOL_NAME = "strip_character";
+const LOAD_WARDROBE_TOOL_NAME = "load_wardrobe_outfit";
 const INTERACT_DEVICE_TOOL_NAME = "interact_device";
 const PERFORM_ACTION_TOOL_NAME = "perform_action";
 
@@ -197,6 +206,7 @@ export class AiCharacterModule extends ModuleBase {
         this.lastActiveSpeaker = undefined;
         this.lastRoomActivityTime = Date.now();
         this.lastRoomSnapshot = roomKey ? captureRoomItemSnapshot(ChatRoomCharacter) : undefined;
+        clearSavedStrippedClothes();
     }
 
     private isMessageTargetingPlayer(data: ServerChatRoomMessage): boolean {
@@ -830,27 +840,52 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
-        // 4. strip_character (gated by allowedActions.strip)
+        // 4. strip_character (gated by allowedActions.strip; also supports restoring previously stripped clothes)
         if (this.settings.allowedActions.strip !== false) {
             tools.push({
                 type: "function",
                 function: {
                     name: STRIP_CHARACTER_TOOL_NAME,
-                    description: "Strip clothes from a character (or yourself) down to underwear or completely naked.",
+                    description: "Strip clothes from a character (or yourself) down to underwear or naked, OR restore clothes that were stripped earlier in this room.",
                     parameters: {
                         type: "object",
                         properties: {
                             target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                             layer: {
                                 type: "string",
-                                enum: ["underwear", "naked"],
-                                description: "'underwear' removes outer clothes leaving bra/panties; 'naked' removes all clothes.",
+                                enum: ["underwear", "naked", "restore"],
+                                description: "'underwear' removes outer clothes leaving bra/panties; 'naked' removes all clothes; 'restore' puts back clothes stripped earlier in this room.",
                             },
                         },
                         required: ["target", "layer"],
                     },
                 },
             });
+        }
+
+        // 4b. load_wardrobe_outfit (opt-in via allowedActions.wardrobe, Player's own named BC Wardrobe slots only)
+        if (this.settings.allowedActions.wardrobe === true) {
+            const namedWardrobeSlots = getNamedPlayerWardrobeSlots();
+            if (namedWardrobeSlots.length > 0) {
+                tools.push({
+                    type: "function",
+                    function: {
+                        name: LOAD_WARDROBE_TOOL_NAME,
+                        description: "Switch YOUR OWN avatar into one of your saved BC Wardrobe outfits by name.",
+                        parameters: {
+                            type: "object",
+                            properties: {
+                                outfit: {
+                                    type: "string",
+                                    enum: namedWardrobeSlots.map(s => s.name),
+                                    description: "Exact name of one of your saved BC Wardrobe outfits.",
+                                },
+                            },
+                            required: ["outfit"],
+                        },
+                    },
+                });
+            }
         }
 
         // 5. interact_device (gated by allowedActions.devices)
@@ -926,6 +961,37 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
+        // 7. set_expression (always enabled, cosmetic facial expression & blush on Player's own avatar)
+        tools.push({
+            type: "function",
+            function: {
+                name: SET_EXPRESSION_TOOL_NAME,
+                description:
+                    "Update your own avatar's facial expression, blush, or tears/drool in BC to visually match your mood or reaction. " +
+                    "Use a `mood` preset for quick full-face expressions, and optionally override `blush`, `eyes`, `mouth`, `eyebrows`, or `fluids`.",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        mood: {
+                            type: "string",
+                            enum: Object.keys(FACIAL_MOODS),
+                            description: "Full-face mood preset (neutral, happy, smirk, devious, angry, shy, flustered, horny, lewd, ahegao, pained, scared, surprised, dazed, pout).",
+                        },
+                        blush: {
+                            type: "string",
+                            enum: ["None", "Low", "Medium", "High", "VeryHigh", "Extreme", "ShortBreath"],
+                            description: "Optional blush intensity override.",
+                        },
+                        fluids: {
+                            type: "string",
+                            enum: ["None", "DroolLow", "DroolMedium", "DroolHigh", "TearsLow", "TearsMedium", "TearsHigh", "DroolTearsLow", "DroolTearsHigh"],
+                            description: "Optional tears/drool override.",
+                        },
+                    },
+                },
+            },
+        });
+
         return tools;
     }
 
@@ -940,6 +1006,30 @@ export class AiCharacterModule extends ModuleBase {
 
     // Executes one tool call and returns structured outcomes + whether to broadcast via sendAction.
     private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; broadcastToRoom: boolean } {
+        if (call.name === SET_EXPRESSION_TOOL_NAME) {
+            const mood = typeof call.arguments?.mood === "string" ? (call.arguments.mood as FacialMoodName) : undefined;
+            const rawBlush = typeof call.arguments?.blush === "string" ? call.arguments.blush : undefined;
+            const rawFluids = typeof call.arguments?.fluids === "string" ? call.arguments.fluids : undefined;
+            const res = setCharacterExpression(Player, {
+                mood,
+                blush: rawBlush !== undefined ? (rawBlush === "None" ? null : (rawBlush as any)) : undefined,
+                fluids: rawFluids !== undefined ? (rawFluids === "None" ? null : (rawFluids as any)) : undefined,
+            });
+            return { outcomes: [res.description], broadcastToRoom: false };
+        }
+
+        if (call.name === LOAD_WARDROBE_TOOL_NAME) {
+            if (this.settings.allowedActions.wardrobe !== true) {
+                return { outcomes: ["Wardrobe outfit switching is disabled in addon settings."], broadcastToRoom: false };
+            }
+            const outfit = typeof call.arguments?.outfit === "string" ? call.arguments.outfit : "";
+            const res = loadPlayerWardrobeOutfit(outfit);
+            if (!res.success) {
+                return { outcomes: [res.reason || "Could not load wardrobe outfit."], broadcastToRoom: false };
+            }
+            return { outcomes: [`*${getNameOrNickname(Player)} changed into their "${res.outfitName}" outfit.*`], broadcastToRoom: true };
+        }
+
         const target = this.getActionableTargets(true).find(C => C.MemberNumber === call.arguments?.target);
         if (!target) {
             console.warn(`AIChar: Tool call ${call.name} targeted unknown or non-actionable member:`, call.arguments?.target);
@@ -1087,6 +1177,16 @@ export class AiCharacterModule extends ModuleBase {
         }
 
         if (call.name === STRIP_CHARACTER_TOOL_NAME) {
+            if (this.settings.allowedActions.strip === false) {
+                return { outcomes: ["Stripping/dressing clothes is disabled in addon settings."], broadcastToRoom: false };
+            }
+            if (call.arguments?.layer === "restore") {
+                const res = restoreStrippedClothes(target);
+                if (res.restored) {
+                    return { outcomes: [`*${actorName} ${res.description} (${targetName}).*`], broadcastToRoom: true };
+                }
+                return { outcomes: [res.description], broadcastToRoom: false };
+            }
             const layer = call.arguments?.layer === "naked" ? "naked" : "underwear";
             const res = stripCharacter(target, layer);
             if (res.stripped) {

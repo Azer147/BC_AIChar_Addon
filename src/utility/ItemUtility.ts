@@ -1507,14 +1507,45 @@ export function setCharacterPose(target: Character, pose: AllowedPoseName): { su
     return { success: true, poseName: pose };
 }
 
+const savedStrippedClothes = new Map<number, Item[]>();
+
+export function clearSavedStrippedClothes(): void {
+    savedStrippedClothes.clear();
+}
+
+function recordStrippedClothingItems(target: Character, removedClothes: Item[]): void {
+    if (target.MemberNumber === undefined || removedClothes.length === 0) return;
+    const existing = savedStrippedClothes.get(target.MemberNumber) ?? [];
+    for (const item of removedClothes) {
+        if (!item.Asset) continue;
+        const slot = item.Asset.Group.Name;
+        const idx = existing.findIndex(e => e.Asset?.Group.Name === slot);
+        const clone: Item = {
+            ...item,
+            Color: Array.isArray(item.Color) ? [...item.Color] : item.Color,
+            Property: item.Property ? { ...item.Property } : undefined,
+        };
+        if (idx >= 0) existing[idx] = clone;
+        else existing.push(clone);
+    }
+    savedStrippedClothes.set(target.MemberNumber, existing);
+}
+
 export function stripCharacter(target: Character, layer: "underwear" | "naked"): { stripped: boolean; description: string } {
     if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
         return { stripped: false, description: "unable to be stripped while your arms/hands are bound" };
     }
+
+    const keepCosplay = (target.IsPlayer() || target.IsOnline()) && target.OnlineSharedSettings?.BlockBodyCosplay;
+
     if (layer === "naked") {
         if (isCharacterNakedAdv(target)) {
             return { stripped: false, description: "completely naked" };
         }
+        const toRemove = target.Appearance.filter(item =>
+            item.Asset && isClothe(item) && !(keepCosplay && isCosplay(item))
+        );
+        recordStrippedClothingItems(target, toRemove);
         stripNakedCharacterAdv(target, false);
         CharacterRefresh(target);
         ChatRoomCharacterUpdate(target);
@@ -1522,24 +1553,116 @@ export function stripCharacter(target: Character, layer: "underwear" | "naked"):
     }
 
     // Strip down to underwear (keep Bra and Panties)
-    const keepCosplay = (target.IsPlayer() || target.IsOnline()) && target.OnlineSharedSettings?.BlockBodyCosplay;
-    const beforeCount = target.Appearance.length;
-    target.Appearance = target.Appearance.filter(item => {
-        if (!item.Asset) return true;
-        if (keepCosplay && isCosplay(item)) return true;
-        if (item.Asset.Group.Name === "Bra" || item.Asset.Group.Name === "Panties") return true;
-        if (isClothe(item)) return false;
-        return true;
-    });
+    const toRemove: Item[] = [];
+    const kept: Item[] = [];
+    for (const item of target.Appearance) {
+        if (!item.Asset) { kept.push(item); continue; }
+        if (keepCosplay && isCosplay(item)) { kept.push(item); continue; }
+        if (item.Asset.Group.Name === "Bra" || item.Asset.Group.Name === "Panties") { kept.push(item); continue; }
+        if (isClothe(item)) {
+            toRemove.push(item);
+        } else {
+            kept.push(item);
+        }
+    }
 
-    if (target.Appearance.length === beforeCount) {
+    if (toRemove.length === 0) {
         return { stripped: false, description: "down to their underwear or naked" };
+    }
+
+    recordStrippedClothingItems(target, toRemove);
+    target.Appearance = kept;
+    CharacterLoadCanvas(target);
+    CharacterRefresh(target);
+    ChatRoomCharacterUpdate(target);
+    return { stripped: true, description: "to their underwear" };
+}
+
+export function restoreStrippedClothes(target: Character): { restored: boolean; count: number; description: string } {
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { restored: false, count: 0, description: "Cannot dress while your arms/hands are bound." };
+    }
+    if (target.MemberNumber === undefined) {
+        return { restored: false, count: 0, description: "Target has no member number." };
+    }
+    const saved = savedStrippedClothes.get(target.MemberNumber);
+    if (!saved || saved.length === 0) {
+        return { restored: false, count: 0, description: "No previously stripped clothes saved for this character in this room." };
+    }
+
+    let restoredCount = 0;
+    const stillUnrestored: Item[] = [];
+    for (const item of saved) {
+        if (!item.Asset) continue;
+        const slot = item.Asset.Group.Name;
+        if (!InventoryGet(target, slot) && !InventoryGroupIsBlocked(target, slot as AssetGroupItemName)) {
+            target.Appearance.push(item);
+            restoredCount++;
+        } else {
+            stillUnrestored.push(item);
+        }
+    }
+
+    if (stillUnrestored.length > 0) {
+        savedStrippedClothes.set(target.MemberNumber, stillUnrestored);
+    } else {
+        savedStrippedClothes.delete(target.MemberNumber);
+    }
+
+    if (restoredCount === 0) {
+        return { restored: false, count: 0, description: "Could not restore clothes (slots are occupied or blocked by restraints)." };
     }
 
     CharacterLoadCanvas(target);
     CharacterRefresh(target);
     ChatRoomCharacterUpdate(target);
-    return { stripped: true, description: "to their underwear" };
+    return {
+        restored: true,
+        count: restoredCount,
+        description: stillUnrestored.length > 0
+            ? `restored ${restoredCount} clothing item(s) (${stillUnrestored.length} blocked by restraints)`
+            : `dressed back into their original clothes (${restoredCount} item(s))`,
+    };
+}
+
+export function getNamedPlayerWardrobeSlots(): { index: number; name: string }[] {
+    const slots: { index: number; name: string }[] = [];
+    if (!Array.isArray(Player.Wardrobe) || !Array.isArray(Player.WardrobeCharacterNames)) {
+        return slots;
+    }
+    for (let i = 0; i < Player.Wardrobe.length; i++) {
+        const entry = Player.Wardrobe[i];
+        const rawName = Player.WardrobeCharacterNames[i];
+        if (!Array.isArray(entry) || entry.length === 0) continue;
+        if (typeof rawName !== "string") continue;
+        const trimmed = rawName.trim();
+        if (!trimmed || trimmed.toLowerCase() === "default") continue;
+        slots.push({ index: i, name: trimmed });
+    }
+    return slots;
+}
+
+export function loadPlayerWardrobeOutfit(outfitName: string): { success: boolean; outfitName?: string; reason?: string } {
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { success: false, reason: "Cannot change outfits while your arms/hands are bound." };
+    }
+    if (typeof WardrobeFastLoad !== "function") {
+        return { success: false, reason: "BC Wardrobe API unavailable." };
+    }
+    const slots = getNamedPlayerWardrobeSlots();
+    const clean = outfitName.trim().toLowerCase();
+    const match =
+        slots.find(s => s.name.toLowerCase() === clean) ??
+        slots.find(s => s.name.toLowerCase().includes(clean));
+    if (!match) {
+        return { success: false, reason: `No saved BC Wardrobe slot matching "${outfitName}".` };
+    }
+
+    WardrobeFastLoad(Player, match.index, true);
+    if (Player.MemberNumber !== undefined) {
+        savedStrippedClothes.delete(Player.MemberNumber);
+    }
+    return { success: true, outfitName: match.name };
 }
 
 const VIBRATOR_MODE_BY_INTENSITY: Record<number, VibratorMode> = {
@@ -1803,6 +1926,92 @@ function ensureHandheldForActivity(
         return { error: `BC prevented equipping ${bestAsset.Description || bestAsset.Name} in ItemHandheld.` };
     }
     return { item: equipped };
+}
+
+export type FacialMoodName =
+    | "neutral" | "happy" | "smirk" | "devious" | "angry"
+    | "shy" | "flustered" | "horny" | "lewd" | "ahegao"
+    | "pained" | "scared" | "surprised" | "dazed" | "pout";
+
+interface FacialPreset {
+    Eyes?: ExpressionNameMap["Eyes"];
+    Eyebrows?: ExpressionNameMap["Eyebrows"];
+    Mouth?: ExpressionNameMap["Mouth"];
+    Blush?: ExpressionNameMap["Blush"];
+    Fluids?: ExpressionNameMap["Fluids"];
+}
+
+export const FACIAL_MOODS: Record<FacialMoodName, FacialPreset> = {
+    neutral: { Eyes: null, Eyebrows: null, Mouth: null, Blush: null, Fluids: null },
+    happy: { Eyes: "ShylyHappy", Eyebrows: "Soft", Mouth: "Happy", Blush: "Low", Fluids: null },
+    smirk: { Eyes: null, Eyebrows: "OneRaised", Mouth: "Smirk", Blush: null, Fluids: null },
+    devious: { Eyes: null, Eyebrows: "Lowered", Mouth: "Devious", Blush: "Low", Fluids: null },
+    angry: { Eyes: "Angry", Eyebrows: "Angry", Mouth: "Angry", Blush: "Low", Fluids: null },
+    shy: { Eyes: "Shy", Eyebrows: "Soft", Mouth: "Pout", Blush: "Medium", Fluids: null },
+    flustered: { Eyes: "Shy", Eyebrows: "Raised", Mouth: "HalfOpen", Blush: "High", Fluids: null },
+    horny: { Eyes: "Horny", Eyebrows: "Soft", Mouth: "LipBite", Blush: "High", Fluids: null },
+    lewd: { Eyes: "Lewd", Eyebrows: "Soft", Mouth: "Moan", Blush: "VeryHigh", Fluids: "DroolLow" },
+    ahegao: { Eyes: "VeryLewd", Eyebrows: "Raised", Mouth: "Ahegao", Blush: "Extreme", Fluids: "DroolMedium" },
+    pained: { Eyes: "Closed", Eyebrows: "Lowered", Mouth: "Pained", Blush: "Medium", Fluids: "TearsLow" },
+    scared: { Eyes: "Scared", Eyebrows: "Raised", Mouth: "Open", Blush: "Low", Fluids: null },
+    surprised: { Eyes: "Surprised", Eyebrows: "Raised", Mouth: "Open", Blush: null, Fluids: null },
+    dazed: { Eyes: "Dazed", Eyebrows: "Soft", Mouth: "HalfOpen", Blush: "High", Fluids: null },
+    pout: { Eyes: null, Eyebrows: "Lowered", Mouth: "Pout", Blush: "Low", Fluids: null },
+};
+
+export interface SetExpressionOptions {
+    mood?: FacialMoodName;
+    blush?: ExpressionNameMap["Blush"];
+    eyes?: ExpressionNameMap["Eyes"];
+    mouth?: ExpressionNameMap["Mouth"];
+    eyebrows?: ExpressionNameMap["Eyebrows"];
+    fluids?: ExpressionNameMap["Fluids"];
+}
+
+export function setCharacterExpression(
+    target: Character,
+    options: SetExpressionOptions
+): { success: boolean; description: string } {
+    if (typeof CharacterSetFacialExpression !== "function") {
+        return { success: false, description: "Facial expression API unavailable." };
+    }
+
+    const preset: FacialPreset = options.mood && FACIAL_MOODS[options.mood] ? { ...FACIAL_MOODS[options.mood] } : {};
+    if (options.eyes !== undefined) preset.Eyes = options.eyes;
+    if (options.eyebrows !== undefined) preset.Eyebrows = options.eyebrows;
+    if (options.mouth !== undefined) preset.Mouth = options.mouth;
+    if (options.blush !== undefined) preset.Blush = options.blush;
+    if (options.fluids !== undefined) preset.Fluids = options.fluids;
+
+    const appliedParts: string[] = [];
+    if (preset.Eyes !== undefined) {
+        CharacterSetFacialExpression(target, "Eyes", preset.Eyes);
+        appliedParts.push(`Eyes=${preset.Eyes ?? "default"}`);
+    }
+    if (preset.Eyebrows !== undefined) {
+        CharacterSetFacialExpression(target, "Eyebrows", preset.Eyebrows);
+        appliedParts.push(`Eyebrows=${preset.Eyebrows ?? "default"}`);
+    }
+    if (preset.Mouth !== undefined) {
+        CharacterSetFacialExpression(target, "Mouth", preset.Mouth);
+        appliedParts.push(`Mouth=${preset.Mouth ?? "default"}`);
+    }
+    if (preset.Blush !== undefined) {
+        CharacterSetFacialExpression(target, "Blush", preset.Blush);
+        appliedParts.push(`Blush=${preset.Blush ?? "none"}`);
+    }
+    if (preset.Fluids !== undefined) {
+        CharacterSetFacialExpression(target, "Fluids", preset.Fluids);
+        appliedParts.push(`Fluids=${preset.Fluids ?? "none"}`);
+    }
+
+    if (appliedParts.length === 0) {
+        return { success: false, description: "No facial expression specified." };
+    }
+
+    ChatRoomCharacterUpdate(target);
+    const label = options.mood ? `${options.mood} (${appliedParts.join(", ")})` : appliedParts.join(", ");
+    return { success: true, description: `Set your facial expression to ${label}.` };
 }
 
 export function performCharacterAction(

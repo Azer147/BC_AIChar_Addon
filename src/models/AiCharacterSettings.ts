@@ -28,6 +28,7 @@ export interface AiCharacterSettings {
         activities: boolean;
         intimate: boolean;
         selfTarget: boolean;
+        wardrobe: boolean;
     };
     // Opt-in (default off) autonomous idle ticks when the room has been quiet.
     idleEnabled: boolean;
@@ -203,6 +204,7 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
         activities: true,
         intimate: true,
         selfTarget: true,
+        wardrobe: false,
     },
     idleEnabled: false,
     idleIntervalSeconds: 90,
