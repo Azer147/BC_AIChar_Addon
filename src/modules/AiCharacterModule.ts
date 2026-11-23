@@ -14,6 +14,7 @@ import {
     AllowedPoseName,
     changeVibrators,
     clearSavedStrippedClothes,
+    dressCharacterOutfit,
     EquipIntensityMode,
     EquipItemRequest,
     FACIAL_MOODS,
@@ -26,6 +27,7 @@ import {
     ItemThemeName,
     loadPlayerWardrobeOutfit,
     lockWornItems,
+    OutfitLayoutMode,
     PadlockType,
     performCharacterAction,
     removeBatchItems,
@@ -61,6 +63,7 @@ const SET_POSE_TOOL_NAME = "set_pose";
 const SET_EXPRESSION_TOOL_NAME = "set_expression";
 const STRIP_CHARACTER_TOOL_NAME = "strip_character";
 const LOAD_WARDROBE_TOOL_NAME = "load_wardrobe_outfit";
+const DRESS_OUTFIT_TOOL_NAME = "dress_outfit";
 const INTERACT_DEVICE_TOOL_NAME = "interact_device";
 const PERFORM_ACTION_TOOL_NAME = "perform_action";
 
@@ -888,6 +891,35 @@ export class AiCharacterModule extends ModuleBase {
             }
         }
 
+        // 4c. dress_outfit ([EXPERIMENTAL] opt-in via allowedActions.dressOutfit)
+        if (this.settings.allowedActions.dressOutfit === true) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: DRESS_OUTFIT_TOOL_NAME,
+                    description:
+                        "[EXPERIMENTAL] Dress a character (or yourself) in a styled clothing outfit using freeform style keywords (e.g. 'maid', 'latex', 'lace', 'school', 'nurse', 'goth', 'futuristic', 'kimono', 'casual'). " +
+                        "Automatically saves their previous clothes so `strip_character(layer: 'restore')` can bring them back.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            style: {
+                                type: "string",
+                                description: "Freeform clothing style/theme keywords (e.g. 'maid', 'latex', 'lace lingerie', 'goth corset', 'nurse', 'futuristic').",
+                            },
+                            layout: {
+                                type: "string",
+                                enum: ["auto", "outfit", "lingerie", "catsuit"],
+                                description: "Optional clothing layout: 'auto' (default), 'outfit' (dress/top+bottom), 'lingerie' (bra/panties/stockings), or 'catsuit' (bodysuit/suit).",
+                            },
+                        },
+                        required: ["target", "style"],
+                    },
+                },
+            });
+        }
+
         // 5. interact_device (gated by allowedActions.devices)
         if (this.settings.allowedActions.devices !== false) {
             tools.push({
@@ -1195,6 +1227,23 @@ export class AiCharacterModule extends ModuleBase {
             return { outcomes: [`${targetName} is already ${res.description} (nothing stripped).`], broadcastToRoom: false };
         }
 
+        if (call.name === DRESS_OUTFIT_TOOL_NAME) {
+            if (this.settings.allowedActions.dressOutfit !== true) {
+                return { outcomes: ["Styled outfit dressing is disabled in addon settings."], broadcastToRoom: false };
+            }
+            const style = typeof call.arguments?.style === "string" ? call.arguments.style : "";
+            const layout = (typeof call.arguments?.layout === "string" ? call.arguments.layout : "auto") as OutfitLayoutMode;
+            const res = dressCharacterOutfit(target, style, layout);
+            if (res.dressed.length === 0) {
+                return { outcomes: [res.failed.join("; ") || `Could not dress ${targetName} in "${style}".`], broadcastToRoom: false };
+            }
+            const itemNames = res.dressed.map(i => i.Asset.Description || i.Asset.Name).join(", ");
+            return {
+                outcomes: [`*${actorName} dressed ${targetName} in ${itemNames}.*`],
+                broadcastToRoom: true,
+            };
+        }
+
         if (call.name === INTERACT_DEVICE_TOOL_NAME) {
             const action = call.arguments?.action;
             if (action === "shock") {
@@ -1260,6 +1309,7 @@ export class AiCharacterModule extends ModuleBase {
                 "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.\n" +
                 "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Locked items must be unlocked before removal. Leave `locked: false` by default unless you intentionally want to lock items.\n" +
                 "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.\n" +
+                "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, and use `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`).\n" +
                 "- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate."
             );
         }

@@ -29,6 +29,7 @@ export interface AiCharacterSettings {
         intimate: boolean;
         selfTarget: boolean;
         wardrobe: boolean;
+        dressOutfit: boolean;
     };
     // Opt-in (default off) autonomous idle ticks when the room has been quiet.
     idleEnabled: boolean;
@@ -133,8 +134,8 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
                 "praise good form.\n" +
                 "Play Style: Proactively run interactive training drills rather than waiting for mistakes — fit " +
                 "`petplay` and `leather` gear (collars, leashes, bit gags, harnesses, mittens/boots, furniture), " +
-                "drill poses and obedience cues, enforce sharp pain-play discipline (shocks, spanks, slaps, crop/whip " +
-                "emotes) for slips, and reward obedience with affection, praise, or earned unlocks. Any padlock type " +
+                "drill poses and obedience cues, enforce sharp pain-play discipline (shocks, spanks, slaps, crops, " +
+                "whips) for slips, and reward obedience with affection, praise, or earned unlocks. Any padlock type " +
                 "is fine during training.",
         },
         {
@@ -162,9 +163,9 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
                 "with cool amusement, and demand proper thanks and counting.\n" +
                 "Play Style: Actively run varied lessons — stripping and posture inspections, heavy bondage " +
                 "(`leather`, `wooden`, `metal`, furniture, layered gags), severe corporal discipline (counted spanks, " +
-                "slaps, shocks, cane/whip emotes), and composure tests using vibrators and chastity while demanding " +
-                "your pupil answer questions or recite rules without breaking. Any padlock type is fine, and let " +
-                "them earn release by passing your exam.",
+                "slaps, shocks, canes, whips), and composure tests using vibrators and chastity while demanding your " +
+                "pupil answer questions or recite rules without breaking. Any padlock type is fine, and let them earn " +
+                "release by passing your exam.",
         },
         {
             id: "dominatrix",
@@ -205,6 +206,7 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
         intimate: true,
         selfTarget: true,
         wardrobe: false,
+        dressOutfit: false,
     },
     idleEnabled: false,
     idleIntervalSeconds: 90,

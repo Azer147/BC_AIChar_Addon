@@ -35,6 +35,7 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         ALLOW_INTIMATE_LABEL: "AI can perform intimate/sexual activities",
         ALLOW_SELF_TARGET_LABEL: "AI can target itself (self-pose, self-strip, self-equip)",
         ALLOW_WARDROBE_LABEL: "AI can switch its own outfit using named BC Wardrobe slots",
+        ALLOW_DRESS_OUTFIT_LABEL: "[EXPERIMENTAL] AI can dress characters in styled outfits",
         IDLE_TITLE: "Idle / Autonomous Behavior",
         IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
         IDLE_INTERVAL_LABEL: "Idle interval (seconds)",
@@ -243,6 +244,16 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
                 this.shouldSaveSetting = true;
             }
         };
+        const FIELD_ALLOW_DRESS_OUTFIT: GuiFormField = {
+            html_id: "aichar-ai-allow-dress-outfit",
+            label: this.STRINGS.ALLOW_DRESS_OUTFIT_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.dressOutfit,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.dressOutfit = value;
+                this.shouldSaveSetting = true;
+            }
+        };
 
         const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_TITLE, true);
         const card = featureTuple.card;
@@ -257,6 +268,7 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_INTIMATE));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_SELF_TARGET));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_WARDROBE));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_DRESS_OUTFIT));
 
         return card;
     }

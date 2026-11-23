@@ -1642,6 +1642,149 @@ export function getNamedPlayerWardrobeSlots(): { index: number; name: string }[]
     return slots;
 }
 
+export type OutfitLayoutMode = "auto" | "outfit" | "lingerie" | "catsuit";
+
+function pickMatchingClothingAsset(
+    target: Character,
+    slot: AssetGroupName,
+    styleLower: string,
+    styleTokens: string[],
+    requireMatch: boolean
+): Asset | undefined {
+    if (InventoryGroupIsBlocked(target, slot as AssetGroupItemName)) return undefined;
+    const available = getItemListByGroup(target, slot);
+    if (available.length === 0) return undefined;
+
+    let bestAsset: Asset | undefined;
+    let bestScore = -Infinity;
+    let bestRawMatchScore = 0;
+
+    for (const asset of available) {
+        const nameLower = asset.Name.toLowerCase();
+        const descLower = (asset.Description || "").toLowerCase();
+        const hay = `${nameLower} ${descLower}`;
+
+        let matchScore = 0;
+        if (styleLower) {
+            if (nameLower === styleLower || descLower === styleLower) {
+                matchScore += 1000;
+            } else if (descLower.includes(styleLower) || nameLower.includes(styleLower)) {
+                matchScore += 350;
+            } else {
+                for (const t of styleTokens) {
+                    if (hay.includes(t)) matchScore += 100;
+                }
+            }
+        }
+
+        if (requireMatch && matchScore === 0) continue;
+
+        const score = matchScore + Math.random() * 15;
+        if (score > bestScore) {
+            bestScore = score;
+            bestRawMatchScore = matchScore;
+            bestAsset = asset;
+        }
+    }
+
+    if (requireMatch && bestRawMatchScore === 0) return undefined;
+    return bestAsset;
+}
+
+/**
+ * [EXPERIMENTAL] Dresses `target` in a styled outfit using freeform style keywords and
+ * non-clipping clothing slot resolution. Snapshots the target's previous clothes first
+ * so `restoreStrippedClothes` can bring them back.
+ */
+export function dressCharacterOutfit(
+    target: Character,
+    style: string,
+    layout: OutfitLayoutMode = "auto"
+): { dressed: Item[]; failed: string[] } {
+    const dressed: Item[] = [];
+    const failed: string[] = [];
+
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { dressed, failed: ["Cannot dress a character while your arms/hands are bound."] };
+    }
+
+    const styleClean = style.trim();
+    const styleLower = styleClean.toLowerCase();
+    const styleTokens = styleLower.split(/[^a-z0-9]+/).filter(t => t.length >= 3);
+
+    // Save current clothes (so restore works) and strip existing clothing before dressing
+    const keepCosplay = (target.IsPlayer() || target.IsOnline()) && target.OnlineSharedSettings?.BlockBodyCosplay;
+    const prevClothes = target.Appearance.filter(item =>
+        item.Asset && isClothe(item) && !(keepCosplay && isCosplay(item))
+    );
+    if (prevClothes.length > 0) {
+        recordStrippedClothingItems(target, prevClothes);
+        stripNakedCharacterAdv(target, false);
+    }
+
+    // Decide non-clipping layout
+    let resolvedLayout: Exclude<OutfitLayoutMode, "auto"> = layout === "auto" ? "outfit" : layout;
+    if (layout === "auto") {
+        if (/\b(lingerie|underwear|bra|panties|lace|thong|corset)\b/i.test(styleLower)) {
+            resolvedLayout = "lingerie";
+        } else if (/\b(catsuit|bodysuit|latex|rubber|plugsuit|wetsuit|futuristic|cyber)\b/i.test(styleLower) &&
+            pickMatchingClothingAsset(target, "Suit", styleLower, styleTokens, true)) {
+            resolvedLayout = "catsuit";
+        } else {
+            resolvedLayout = "outfit";
+        }
+    }
+
+    const tryEquipSlot = (slot: AssetGroupName, requireMatch: boolean): Item | undefined => {
+        if (InventoryGet(target, slot)) return undefined;
+        const asset = pickMatchingClothingAsset(target, slot, styleLower, styleTokens, requireMatch);
+        if (!asset) return undefined;
+        InventoryWear(target, asset.Name, slot);
+        const worn = InventoryGet(target, slot);
+        if (worn && worn.Asset.Name === asset.Name) {
+            dressed.push(worn);
+            return worn;
+        }
+        return undefined;
+    };
+
+    if (resolvedLayout === "lingerie") {
+        tryEquipSlot("Bra", false);
+        tryEquipSlot("Panties", false);
+        tryEquipSlot("Garters", true);
+        tryEquipSlot("Socks", true);
+        tryEquipSlot("Shoes", true);
+    } else if (resolvedLayout === "catsuit") {
+        const suit = tryEquipSlot("Suit", false);
+        if (!suit?.Asset.Hide?.includes("SuitLower")) {
+            tryEquipSlot("SuitLower", false);
+        }
+        tryEquipSlot("Gloves", true);
+        tryEquipSlot("Shoes", false);
+    } else {
+        // Standard outfit: Cloth + ClothLower (only if Cloth isn't a full dress that hides ClothLower)
+        const cloth = tryEquipSlot("Cloth", false);
+        const hidesLower = cloth?.Asset.Hide?.includes("ClothLower") || cloth?.Asset.Hide?.includes("Panties");
+        if (!hidesLower) {
+            tryEquipSlot("ClothLower", false);
+        }
+        tryEquipSlot("Hat", true);
+        tryEquipSlot("Gloves", true);
+        tryEquipSlot("Socks", true);
+        tryEquipSlot("Shoes", false);
+    }
+
+    if (dressed.length === 0) {
+        failed.push(`Could not find allowed clothing items for style "${styleClean}"`);
+        return { dressed, failed };
+    }
+
+    CharacterLoadCanvas(target);
+    CharacterRefresh(target);
+    ChatRoomCharacterUpdate(target);
+    return { dressed, failed };
+}
+
 export function loadPlayerWardrobeOutfit(outfitName: string): { success: boolean; outfitName?: string; reason?: string } {
     if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
         return { success: false, reason: "Cannot change outfits while your arms/hands are bound." };
