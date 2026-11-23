@@ -4,6 +4,7 @@
  * to feed the AI so it doesn't contradict the room's actual state and roleplays mechanics accurately.
  */
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
+import { isShockItem, isVibratorItem } from "@/utility/ItemUtility";
 import { getNameOrNickname, isBodyPart, isItem, isCharacterNakedAdv } from "@/utility/utility";
 
 // Structural clothing groups that matter for physical description.
@@ -171,12 +172,8 @@ export function describeItemVibratorState(item: Item): string | undefined {
         return `Vibrating: ${prop.Mode} mode`;
     }
 
-    const isVibrator = prop.Effect?.includes("Vibrating") || item.Asset?.Effect?.includes("Vibrating");
-    if (isVibrator) {
-        if (typeof prop.Intensity !== "number") {
-            return "Vibrator turned off";
-        }
-        return "Vibrating";
+    if (isVibratorItem(item)) {
+        return "Vibrator: Off";
     }
 
     return undefined;
@@ -252,7 +249,7 @@ export function getCharacterCapabilities(C: Character): string[] {
     const vibratingItems: string[] = [];
     for (const item of C.Appearance) {
         const vibe = describeItemVibratorState(item);
-        if (vibe && !vibe.includes("turned off")) {
+        if (vibe && !vibe.toLowerCase().includes("off")) {
             vibratingItems.push(`${item.Asset.Description || item.Asset.Name} (${vibe})`);
         }
     }
@@ -272,9 +269,10 @@ export function getCharacterCapabilities(C: Character): string[] {
 }
 
 function describeItemLine(item: Item): string {
-    const slotName = FRIENDLY_SLOT_NAMES[item.Asset.Group.Name] ?? item.Asset.Group.Name;
-    let line = `${slotName}: ${item.Asset.Description || item.Asset.Name}`;
+    const slot = item.Asset.Group.Name;
+    let line = `[${slot}] ${item.Asset.Description || item.Asset.Name}`;
     if (item.Asset.Group.IsRestraint) line += " [Restraint]";
+    if (isShockItem(item)) line += " [Shockable]";
 
     const vibe = describeItemVibratorState(item);
     if (vibe) {
@@ -287,12 +285,12 @@ function describeItemLine(item: Item): string {
         if (lockType === "TimerPadlock" && typeof item.Property.RemoveTimer === "number") {
             const now = typeof CurrentTime === "number" ? CurrentTime : Date.now();
             const minsLeft = Math.max(0, Math.ceil((item.Property.RemoveTimer - now) / 60000));
-            line += ` [Timer Padlock${lockedBy}: ${minsLeft} min left]`;
+            line += ` [Locked: TimerPadlock${lockedBy}, ${minsLeft} min left]`;
         } else if (lockType === "PasswordPadlock") {
             const hint = item.Property.Hint ? ` - Hint: "${item.Property.Hint}"` : "";
-            line += ` [Password Padlock${lockedBy}${hint}]`;
+            line += ` [Locked: PasswordPadlock${lockedBy}${hint}]`;
         } else {
-            line += ` [${lockType}${lockedBy}]`;
+            line += ` [Locked: ${lockType}${lockedBy}]`;
         }
     }
     return line;
@@ -339,6 +337,12 @@ export function describeCharacterAppearance(C: Character, awareOfItems: boolean,
         if (hairColor) lines.push(`Hair color: ${hairColor}`);
     }
 
+    // Ownership info (if owned)
+    if (C.Ownership?.Name) {
+        const stageLabel = C.Ownership.Stage === 1 ? "Owned by" : "On trial with";
+        lines.push(`${stageLabel}: ${C.Ownership.Name}`);
+    }
+
     // Arousal and orgasm state (if active for character)
     const arousalInfo = getArousalDescription(C);
     if (arousalInfo) {
@@ -380,16 +384,85 @@ export function describeCharacterAppearance(C: Character, awareOfItems: boolean,
     return `${getNameOrNickname(C)} (${pronounLabel})${memberId}:\n${lines.join("\n")}`;
 }
 
-// Returns undefined if both awareness flags are off (zero token cost - opt-in feature).
-export function buildAppearanceSummary(settings: AiCharacterSettings): string | undefined {
-    if (!settings.awareOfItems && !settings.awareOfClothes) return undefined;
+export interface RoomItemSnapshotEntry {
+    name: string;
+    items: Map<string, { desc: string; lockedBy?: string }>;
+}
+
+export type RoomItemSnapshot = Map<number, RoomItemSnapshotEntry>;
+
+/**
+ * Captures a lightweight snapshot of currently worn non-body items for all characters in the room.
+ */
+export function captureRoomItemSnapshot(characters: Character[]): RoomItemSnapshot {
+    const snapshot: RoomItemSnapshot = new Map();
+    for (const C of characters) {
+        if (C.MemberNumber === undefined) continue;
+        const items = new Map<string, { desc: string; lockedBy?: string }>();
+        for (const item of C.Appearance) {
+            if (!item.Asset || !isItem(item)) continue;
+            items.set(item.Asset.Group.Name, {
+                desc: item.Asset.Description || item.Asset.Name,
+                lockedBy: item.Property?.LockedBy,
+            });
+        }
+        snapshot.set(C.MemberNumber, { name: getNameOrNickname(C), items });
+    }
+    return snapshot;
+}
+
+/**
+ * Computes concise human-readable room state diff lines between two snapshots
+ * (equips, removals, swaps, lock/unlock changes).
+ */
+export function diffRoomItemSnapshots(prev: RoomItemSnapshot, next: RoomItemSnapshot): string[] {
+    const events: string[] = [];
+    for (const [memberNum, nextEntry] of next.entries()) {
+        const prevEntry = prev.get(memberNum);
+        if (!prevEntry) continue;
+
+        for (const [slot, nextItem] of nextEntry.items.entries()) {
+            const prevItem = prevEntry.items.get(slot);
+            if (!prevItem) {
+                const lockNote = nextItem.lockedBy ? ` [${nextItem.lockedBy}]` : "";
+                events.push(`${nextEntry.name} is now wearing ${nextItem.desc} [${slot}]${lockNote}.`);
+            } else if (prevItem.desc !== nextItem.desc) {
+                const lockNote = nextItem.lockedBy ? ` [${nextItem.lockedBy}]` : "";
+                events.push(`${nextEntry.name}'s [${slot}] changed from ${prevItem.desc} to ${nextItem.desc}${lockNote}.`);
+            } else if (prevItem.lockedBy !== nextItem.lockedBy) {
+                if (nextItem.lockedBy) {
+                    events.push(`${nextItem.desc} [${slot}] on ${nextEntry.name} was locked (${nextItem.lockedBy}).`);
+                } else {
+                    events.push(`${nextItem.desc} [${slot}] on ${nextEntry.name} was unlocked.`);
+                }
+            }
+        }
+
+        for (const [slot, prevItem] of prevEntry.items.entries()) {
+            if (!nextEntry.items.has(slot)) {
+                events.push(`${prevItem.desc} [${slot}] was removed from ${nextEntry.name}.`);
+            }
+        }
+    }
+    return events;
+}
+
+// Returns undefined if both awareness flags AND item actions are off (zero token cost).
+// When item actions (restrain/removeItem) are enabled, item awareness is automatically included
+// so the AI always sees what is actually equipped before acting.
+export function buildAppearanceSummary(settings: AiCharacterSettings, activeSpeakerMemberNumber?: number): string | undefined {
+    const hasItemActions = settings.allowedActions.restrain || settings.allowedActions.removeItem;
+    const awareOfItems = settings.awareOfItems || hasItemActions;
+    const awareOfClothes = settings.awareOfClothes;
+    if (!awareOfItems && !awareOfClothes) return undefined;
 
     const characters: Character[] = [Player];
     const observerCandidates: Character[] = [];
 
     for (const C of ChatRoomCharacter) {
         if (C.MemberNumber === Player.MemberNumber) continue;
-        if (settings.allowedPlayers.length > 0 && !settings.allowedPlayers.some(p => p.memberNumber === C.MemberNumber)) {
+        const isActiveSpeaker = activeSpeakerMemberNumber !== undefined && C.MemberNumber === activeSpeakerMemberNumber;
+        if (!isActiveSpeaker && settings.allowedPlayers.length > 0 && !settings.allowedPlayers.some(p => p.memberNumber === C.MemberNumber)) {
             observerCandidates.push(C);
         } else {
             characters.push(C);
@@ -397,21 +470,36 @@ export function buildAppearanceSummary(settings: AiCharacterSettings): string | 
     }
 
     // If allowedPlayers is empty, but there are many people in room (>4 total),
-    // keep the first 3 characters as primary and treat the rest as observers to bound token usage.
+    // keep Player + active speaker + first others (up to 4 total) as primary, rest as observers.
     let primaryCharacters = characters;
     let observers = observerCandidates;
     if (settings.allowedPlayers.length === 0 && characters.length > 4) {
-        primaryCharacters = characters.slice(0, 4);
-        observers = [...characters.slice(4), ...observerCandidates];
+        const prioritized: Character[] = [Player];
+        if (activeSpeakerMemberNumber !== undefined) {
+            const speaker = characters.find(C => C.MemberNumber === activeSpeakerMemberNumber && C.MemberNumber !== Player.MemberNumber);
+            if (speaker) prioritized.push(speaker);
+        }
+        for (const C of characters) {
+            if (prioritized.length >= 4) break;
+            if (!prioritized.includes(C)) prioritized.push(C);
+        }
+        primaryCharacters = prioritized;
+        observers = [...characters.filter(C => !prioritized.includes(C)), ...observerCandidates];
     }
 
     const blocks = primaryCharacters
-        .map(C => describeCharacterAppearance(C, settings.awareOfItems, settings.awareOfClothes))
+        .map(C => describeCharacterAppearance(C, awareOfItems, awareOfClothes))
         .filter((block): block is string => block !== undefined);
 
     if (blocks.length === 0 && observers.length === 0) return undefined;
 
     const summaryParts: string[] = [];
+    if (typeof ChatRoomData !== "undefined" && ChatRoomData?.Name) {
+        const rawDesc = typeof ChatRoomData.Description === "string" ? ChatRoomData.Description.trim() : "";
+        const shortDesc = rawDesc.length > 200 ? `${rawDesc.slice(0, 197)}...` : rawDesc;
+        const roomLine = shortDesc ? `Room: ${ChatRoomData.Name} — ${shortDesc}` : `Room: ${ChatRoomData.Name}`;
+        summaryParts.push(roomLine);
+    }
     if (blocks.length > 0) {
         summaryParts.push(blocks.join("\n\n"));
     }
@@ -421,5 +509,5 @@ export function buildAppearanceSummary(settings: AiCharacterSettings): string | 
         summaryParts.push(`Other characters present in room (observers / bystanders):\n${observerLines.join("\n")}`);
     }
 
-    return `Current room status and appearance:\n${summaryParts.join("\n\n")}`;
+    return `[CURRENT ROOM STATE - LIVE SNAPSHOT]\n${summaryParts.join("\n\n")}`;
 }

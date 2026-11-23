@@ -1,7 +1,7 @@
 import { GuiHelper, GuiFormField } from "./GuiHelper";
 import GuiViewBase from "./GuiViewBase";
 import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/CharacterWrapper";
-import { AiCharacterSettings, AiCharacterPersona } from "@/models/AiCharacterSettings";
+import { AiCharacterSettings, AiCharacterPersona, DefaultAiCharacterSettings } from "@/models/AiCharacterSettings";
 
 export class GuiAiCharacterSettingsView extends GuiViewBase {
     private shouldSaveSetting: boolean = false;
@@ -26,6 +26,10 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         ACTIONS_TITLE: "Allowed Actions",
         ALLOW_RESTRAIN_LABEL: "AI can restrain other characters",
         ALLOW_REMOVE_ITEM_LABEL: "AI can remove items from other characters",
+        IDLE_TITLE: "Idle / Autonomous Behavior",
+        IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
+        IDLE_INTERVAL_LABEL: "Idle interval (seconds)",
+        IDLE_INTERVAL_DESC: "How long the room must stay quiet before the AI may take initiative (30-600s, capped at 2 consecutive idle turns).",
         CHARACTERS_TITLE: "Characters",
         SELECT_CHARACTER_LABEL: "Select Character",
         CHARACTER_NAME_LABEL: "Name",
@@ -33,8 +37,11 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         CHARACTER_PROMPT_DESC: "Describe who the AI should roleplay as and how it should behave.",
         BTN_ADD_CHARACTER: "Add Character",
         BTN_REMOVE_CHARACTER: "Remove Character",
+        BTN_RESET_PRESETS: "Reset Default Presets",
         CONFIRM_REMOVE_CHARACTER_TITLE: "Remove Character?",
         CONFIRM_REMOVE_CHARACTER_DESC: "This will permanently delete this character's saved prompt.",
+        CONFIRM_RESET_PRESETS_TITLE: "Reset Default Presets?",
+        CONFIRM_RESET_PRESETS_DESC: "This will restore all built-in presets to their latest defaults and add any missing ones. Your custom characters will be kept.",
         ERROR_LAST_CHARACTER_TITLE: "Cannot Remove",
         ERROR_LAST_CHARACTER_DESC: "At least one character must remain.",
     };
@@ -77,6 +84,9 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
 
         GuiHelper.createContentTitle(form, this.STRINGS.ACTIONS_TITLE);
         form.appendChild(this.buildActionsCard());
+
+        GuiHelper.createContentTitle(form, this.STRINGS.IDLE_TITLE);
+        form.appendChild(this.buildIdleCard());
 
         GuiHelper.createContentTitle(form, this.STRINGS.CHARACTERS_TITLE);
         const charactersSection = document.createElement("div");
@@ -165,6 +175,40 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         return card;
     }
 
+    private buildIdleCard(): HTMLElement {
+        const FIELD_IDLE_ENABLED: GuiFormField = {
+            html_id: "aichar-ai-idle-enabled",
+            label: this.STRINGS.IDLE_ENABLED_LABEL,
+            type: "checkbox",
+            default_value: this.settings.idleEnabled,
+            onChange: (value: boolean) => {
+                this.settings.idleEnabled = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_IDLE_INTERVAL: GuiFormField = {
+            html_id: "aichar-ai-idle-interval",
+            label: this.STRINGS.IDLE_INTERVAL_LABEL,
+            description: this.STRINGS.IDLE_INTERVAL_DESC,
+            type: "number",
+            min_value: 30,
+            max_value: 600,
+            default_value: this.settings.idleIntervalSeconds,
+            onChange: (value: number) => {
+                this.settings.idleIntervalSeconds = Math.min(600, Math.max(30, Math.round(value || 90)));
+                this.shouldSaveSetting = true;
+            }
+        };
+
+        const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_IDLE_ENABLED, this.settings.idleEnabled);
+        const card = featureTuple.card;
+        const content = featureTuple.contentArea;
+
+        content.appendChild(GuiHelper.createFormField(FIELD_IDLE_INTERVAL));
+
+        return card;
+    }
+
     private showErrorDialog(title: string, description: string) {
         GuiHelper.showDialog(
             title,
@@ -223,6 +267,40 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
                             this.settings.activeCharacterId = this.settings.characters[0].id;
                         }
                         this.editingCharacterId = this.settings.characters[0].id;
+                        this.shouldSaveSetting = true;
+                        this.rebuildCharactersSection();
+                    },
+                },
+                {
+                    label: "NO",
+                    isPrimary: false,
+                    onClick: () => {},
+                }
+            ]
+        );
+    }
+
+    private resetDefaultPresets() {
+        GuiHelper.showDialog(
+            this.STRINGS.CONFIRM_RESET_PRESETS_TITLE,
+            this.STRINGS.CONFIRM_RESET_PRESETS_DESC,
+            [
+                {
+                    label: "YES",
+                    isPrimary: true,
+                    onClick: () => {
+                        for (const preset of DefaultAiCharacterSettings.characters) {
+                            const existing = this.settings.characters.find(c => c.id === preset.id);
+                            if (existing) {
+                                existing.name = preset.name;
+                                existing.characterPrompt = preset.characterPrompt;
+                            } else {
+                                this.settings.characters.push({ ...preset });
+                            }
+                        }
+                        if (!this.settings.characters.some(c => c.id === this.editingCharacterId)) {
+                            this.editingCharacterId = this.settings.characters[0].id;
+                        }
                         this.shouldSaveSetting = true;
                         this.rebuildCharactersSection();
                     },
@@ -299,6 +377,12 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         removeBtn.innerText = this.STRINGS.BTN_REMOVE_CHARACTER;
         removeBtn.onclick = () => this.removeCharacter();
 
-        container.append(addBtn, removeBtn);
+        const resetPresetsBtn = document.createElement("button");
+        resetPresetsBtn.className = "aichar-action-btn";
+        resetPresetsBtn.style.flex = "none";
+        resetPresetsBtn.innerText = this.STRINGS.BTN_RESET_PRESETS;
+        resetPresetsBtn.onclick = () => this.resetDefaultPresets();
+
+        container.append(addBtn, removeBtn, resetPresetsBtn);
     }
 }

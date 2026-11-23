@@ -4,73 +4,65 @@ import { BC_SDK } from "..";
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 import { OpenRouterChatMessage, OpenRouterTool, OpenRouterToolCall, requestChatCompletion } from "@/utility/OpenRouterClient";
 import { getNameOrNickname, sendCharacterChat, sendAction, triggerShock } from "@/utility/utility";
-import { buildAppearanceSummary } from "@/utility/AppearanceDescriptionUtility";
 import {
-    addRandomRestrain,
-    addRandomRestrainByEffects,
+    buildAppearanceSummary,
+    captureRoomItemSnapshot,
+    diffRoomItemSnapshots,
+    RoomItemSnapshot,
+} from "@/utility/AppearanceDescriptionUtility";
+import {
     AllowedPoseName,
     changeVibrators,
-    curatedEffectList,
-    equipBatchItems,
-    getAvailableItemsForCategories,
-    getItemListByGroup,
-    ItemCategoryName,
+    EquipItemRequest,
     ITEM_CATEGORIES,
-    LockItemOptions,
+    ITEM_THEMES,
+    ItemCategoryName,
+    ItemThemeName,
     lockWornItems,
     PadlockType,
     performCharacterAction,
     removeBatchItems,
-    removeItemFromGroup,
-    restraintSlotList,
+    resolveAndEquipItems,
     setCharacterPose,
     stripCharacter,
     unlockWornItems,
 } from "@/utility/ItemUtility";
 
-// Keep only the last N turns (user+assistant messages) as conversation context, to bound token usage.
-const MAX_HISTORY_MESSAGES = 20;
+// Keep only the last N messages as conversation context, to bound token usage.
+const MAX_HISTORY_MESSAGES = 24;
+
+// Keep track of recently equipped items to encourage variety across BC's catalog.
+const MAX_RECENT_EQUIPPED_ITEMS = 25;
+
+// Trigger timing & anti-spam guardrails
+const CHAT_DEBOUNCE_MS = 2000;
+const ACTION_EVENT_DEBOUNCE_MS = 3500;
+const CONVERSATION_GRACE_MS = 60_000;
+const IDLE_CHECK_INTERVAL_MS = 10_000;
+const MAX_CONSECUTIVE_IDLE_TURNS = 2;
 
 // Sentinel the AI can reply with to indicate it deliberately chose not to respond to a forwarded
 // message that wasn't directed at it - distinct from a real empty/failed API response.
 const NO_REPLY_TOKEN = "[[NO_REPLY]]";
 
-// Tool names
-const GET_ITEMS_TOOL_NAME = "get_available_items";
+// Tool names (6 orthogonal tools)
 const EQUIP_ITEMS_TOOL_NAME = "equip_items";
-const REMOVE_ITEMS_TOOL_NAME = "remove_items";
-const INTERACT_DEVICE_TOOL_NAME = "interact_device";
-const PERFORM_ACTION_TOOL_NAME = "perform_action";
+const MANAGE_ITEMS_TOOL_NAME = "manage_items";
 const SET_POSE_TOOL_NAME = "set_pose";
 const STRIP_CHARACTER_TOOL_NAME = "strip_character";
-const LOCK_ITEMS_TOOL_NAME = "lock_items";
-const UNLOCK_ITEMS_TOOL_NAME = "unlock_items";
-const RESTRAIN_TOOL_NAME = "restrain_character";
-const REMOVE_ITEM_TOOL_NAME = "remove_item";
+const INTERACT_DEVICE_TOOL_NAME = "interact_device";
+const PERFORM_ACTION_TOOL_NAME = "perform_action";
 
 // Fixed context/rules prepended to every request, ahead of the user-configured character prompt.
-// Not exposed in settings/UI - must not be editable or overridable by the character prompt below.
+// Kept 100% static across turns (no dynamic room state here) to maximize prompt caching on OpenRouter/DeepSeek.
 const BASE_SYSTEM_PROMPT =
-    "You are playing a character in Bondage Club (BC), an online multiplayer text/emote-based BDSM roleplay game. " +
-    "Other participants are real people role-playing their own characters in the same chat room. " +
-    "Stay fully in character in your replies: react, speak, and emote as the character described below would. " +
-    "However, you must never claim or imply that you are a human, and you must never conceal or deny that you " +
-    "are an AI language model playing this character if asked directly or if it becomes relevant - staying in " +
-    "character never overrides this disclosure requirement. Don't volunteer this disclosure unprompted or " +
-    "repeat it every message, and don't break character with moralizing disclaimers or refusals to roleplay - " +
-    "only disclose when genuinely and directly asked. " +
-    "Reply the way a real player would type in BC chat: short in-character dialogue and/or emote lines, not " +
-    "long narrated paragraphs. You may use asterisks for flavor emotes (e.g. *smiles and steps closer*), but for " +
-    "ANY mechanical physical action (e.g. stripping, spanking, posing, equipping), you MUST use the provided JSON tools. " +
-    "Merely describing a mechanical action in chat text does nothing. Use plain dialogue for speech. " +
-    "Only refer to restraints, items, clothing, or a character's state as they actually are in the room right " +
-    "now, per the information you are given - never invent or narrate items/effects that aren't actually equipped. " +
-    "You can only affect the game through the specific actions made available to you elsewhere, if any - never " +
-    "claim to perform an action outside of BC's real mechanics. " +
-    `Not every message shown to you is directed at your character - some are just messages an allowed player ` +
-    `sent to someone else in the room, forwarded to you for context. Use judgment: if a message is clearly not ` +
-    `addressed to your character (e.g. it's a continuation of a conversation with someone else, or addresses ` +
-    `another character by name), don't reply - respond with exactly ${NO_REPLY_TOKEN} and nothing else.`;
+    "# Role\n" +
+    "You are playing a character in Bondage Club (BC), a multiplayer text/emote BDSM roleplay game where other participants are real people playing their own characters.\n" +
+    "- Stay in character: speak, react, and emote naturally as the persona below.\n" +
+    "- AI disclosure: never claim to be human or deny being an AI if directly asked. Only disclose when genuinely asked; do not volunteer it unprompted or break character with moralizing disclaimers.\n\n" +
+    "# Chat Style & Grounding\n" +
+    "- Keep replies concise and readable: 1-2 short lines (under ~40 words total), never a dense wall of text. Put a standalone *emote* on its own line and spoken dialogue on its own line.\n" +
+    "- Treat the [CURRENT ROOM STATE] snapshot attached to the latest message and any tool results as ground truth. Never invent or narrate restraints, locks, poses, or effects that aren't actually present.";
 
 export interface SessionLogToolCall {
     name: string;
@@ -84,16 +76,45 @@ export interface SessionLogEntry {
     timeFormatted: string;
     incomingMessage: string;
     systemPrompt: string;
-    browseRequest?: {
-        target: number;
-        targetName?: string;
-        categories: string[];
-        availableItemsText: string;
-    };
+    roomState?: string;
     toolCalls: SessionLogToolCall[];
     aiResponse?: string;
     rawResponse?: any;
+    latencyMs?: number;
+    usage?: {
+        promptTokens: number;
+        cachedTokens: number;
+        completionTokens: number;
+    };
     error?: string;
+}
+
+export interface DebugStatusSnapshot {
+    enabled: boolean;
+    isGenerating: boolean;
+    pendingCount: number;
+    roomName?: string;
+    actionableTargetCount: number;
+    historyLength: number;
+    sessionTurns: number;
+    idleEnabled: boolean;
+    idleSecondsElapsed: number;
+    idleIntervalSeconds: number;
+    consecutiveIdleTurns: number;
+    maxConsecutiveIdleTurns: number;
+    lastLatencyMs?: number;
+    totalPromptTokens: number;
+    totalCachedTokens: number;
+    totalCompletionTokens: number;
+    lastUsageSummary?: string;
+    recentTriggerLog: string[];
+}
+
+interface PendingTriggerInput {
+    text: string;
+    sender?: number;
+    whisperTarget?: number;
+    isPhysicalEvent?: boolean;
 }
 
 export class AiCharacterModule extends ModuleBase {
@@ -102,6 +123,23 @@ export class AiCharacterModule extends ModuleBase {
     private sessionHistory: SessionLogEntry[] = [];
     private sessionTurnCounter: number = 0;
     private isGenerating: boolean = false;
+    private lastRoomSnapshot?: RoomItemSnapshot;
+    private recentEquippedItems: string[] = [];
+    private pendingInputs: PendingTriggerInput[] = [];
+    private debounceTimer?: ReturnType<typeof setTimeout>;
+    private idleTimer?: ReturnType<typeof setInterval>;
+    private lastRoomActivityTime: number = Date.now();
+    private lastAiReplyTime: number = 0;
+    private lastActiveSpeaker?: number;
+    private consecutiveIdleTurns: number = 0;
+    private currentRoomKey?: string;
+    // Debug metrics & trigger diagnostics
+    private lastLatencyMs?: number;
+    private totalPromptTokens: number = 0;
+    private totalCachedTokens: number = 0;
+    private totalCompletionTokens: number = 0;
+    private lastUsageSummary?: string;
+    private recentTriggerLog: string[] = [];
     // Full text of the last request sent to the AI model (system prompt + history), for the Debug page.
     private lastPrompt?: string;
     // Human-readable log of the last tool call(s) the AI made and their outcome, for the Debug page.
@@ -120,54 +158,260 @@ export class AiCharacterModule extends ModuleBase {
             next(args);
             this.handleIncomingMessage(args[0]);
         }));
+        this.hook.push(BC_SDK.hookFunction('ChatRoomSync', 5, async (args, next) => {
+            await next(args);
+            this.checkRoomChange();
+        }));
+        if (this.idleTimer) clearInterval(this.idleTimer);
+        this.idleTimer = setInterval(() => this.checkIdleTick(), IDLE_CHECK_INTERVAL_MS);
+    }
+
+    private getCurrentRoomKey(): string | undefined {
+        if (!ServerPlayerIsInChatRoom()) return undefined;
+        if (typeof ChatRoomData !== "undefined" && ChatRoomData?.Name) {
+            return ChatRoomData.Name;
+        }
+        return undefined;
+    }
+
+    private checkRoomChange(): void {
+        const roomKey = this.getCurrentRoomKey();
+        if (roomKey === this.currentRoomKey) return;
+
+        this.currentRoomKey = roomKey;
+        if (this.debounceTimer) {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = undefined;
+        }
+        this.pendingInputs = [];
+        this.conversationHistory = [];
+        this.consecutiveIdleTurns = 0;
+        this.lastActiveSpeaker = undefined;
+        this.lastRoomActivityTime = Date.now();
+        this.lastRoomSnapshot = roomKey ? captureRoomItemSnapshot(ChatRoomCharacter) : undefined;
+    }
+
+    private isMessageTargetingPlayer(data: ServerChatRoomMessage): boolean {
+        if (data.Target === Player.MemberNumber) return true;
+        if (Array.isArray(data.Dictionary)) {
+            for (const entry of data.Dictionary as any[]) {
+                if (!entry) continue;
+                if (
+                    (entry.Tag === "DestinationCharacter" || entry.Tag === "DestinationCharacterName" || entry.Tag === "TargetCharacter") &&
+                    entry.MemberNumber === Player.MemberNumber
+                ) {
+                    return true;
+                }
+                if (entry.TargetCharacter === Player.MemberNumber) return true;
+            }
+        }
+        return false;
+    }
+
+    private mentionsPlayer(text: string): boolean {
+        const lower = text.toLowerCase();
+        if (Player.Name && lower.includes(Player.Name.toLowerCase())) return true;
+        if (Player.Nickname && Player.Nickname.trim().length > 0 && lower.includes(Player.Nickname.toLowerCase())) return true;
+        return false;
+    }
+
+    private formatActivityLabel(rawContent: string): string {
+        // e.g. "ChatOther-ItemButt-Spank" -> "Spank (ItemButt)"
+        const parts = rawContent.split("-");
+        if (parts.length >= 3) {
+            return `${parts[parts.length - 1]} (${parts[parts.length - 2]})`;
+        }
+        return rawContent;
+    }
+
+    private logTriggerEvent(message: string): void {
+        const ts = new Date().toLocaleTimeString();
+        this.recentTriggerLog.push(`[${ts}] ${message}`);
+        if (this.recentTriggerLog.length > 15) {
+            this.recentTriggerLog.shift();
+        }
+    }
+
+    private extractUsage(raw: any): { promptTokens: number; cachedTokens: number; completionTokens: number } | undefined {
+        const u = raw?.usage;
+        if (!u || typeof u !== "object") return undefined;
+        const promptTokens = typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0;
+        const completionTokens = typeof u.completion_tokens === "number" ? u.completion_tokens : 0;
+        const cachedTokens = typeof u.prompt_tokens_details?.cached_tokens === "number"
+            ? u.prompt_tokens_details.cached_tokens
+            : (typeof u.prompt_cache_hit_tokens === "number" ? u.prompt_cache_hit_tokens : 0);
+        return { promptTokens, cachedTokens, completionTokens };
     }
 
     private handleIncomingMessage(data: ServerChatRoomMessage): void {
         if (!this.settings.enable || !this.settings.apiKey || !this.settings.model) return;
+        this.checkRoomChange();
         if (!data.Sender || data.Sender === Player.MemberNumber) return;
         if (typeof data.Content !== "string" || data.Content.length === 0) return;
 
-        let content = data.Content.trim();
-        // Ignore hidden communication, beeps, or addon messages
-        if (content.toLowerCase() === "beep" || content.toLowerCase().startsWith("beep ")) return;
-        if (["aicharmsg", "bcx", "fbc"].includes(content.toLowerCase())) return;
-
+        const rawContent = data.Content.trim();
+        const lowerContent = rawContent.toLowerCase();
+        // Ignore hidden communication, addon payloads ("Beep" is commonly used by BC mods), etc.
+        if (lowerContent === "beep" || lowerContent.startsWith("beep ")) return;
+        if (["aicharmsg", "bcx", "fbc"].includes(lowerContent)) return;
         if (!["Action", "Chat", "Whisper", "Emote", "Activity"].includes(data.Type)) return;
-
-        // If Action message has a dictionary text (e.g. from sendActionMessage), extract it
-        if (data.Type === "Action") {
-            if (data.Dictionary) {
-                const dictText = (data.Dictionary.find((d: any) => d && (d as any).Tag === "Beep") as any)?.Text;
-                if (dictText && typeof dictText === "string" && dictText.trim().length > 0) {
-                    content = dictText.trim();
-                } else if (content.toLowerCase() === "beep") {
-                    return;
-                }
-            } else if (content.toLowerCase() === "beep") {
-                return;
-            }
-        }
 
         // Empty allowedPlayers list = react to everyone; otherwise only react to listed senders.
         const isSenderAllowedPlayer = this.settings.allowedPlayers.some(p => p.memberNumber === data.Sender);
         if (this.settings.allowedPlayers.length > 0 && !isSenderAllowedPlayer) return;
 
-        const isWhisperToPlayer = data.Type === "Whisper" && data.Target === Player.MemberNumber;
-        const isChatMentioningPlayer = (data.Type === "Chat" || data.Type === "Emote") && content.toLowerCase().includes(Player.Name.toLowerCase());
-        // A listed allowed player's messages are always forwarded (even if not addressed to this character) -
-        // the AI decides from context whether to actually reply, via the NO_REPLY_TOKEN instruction.
-        if (!isSenderAllowedPlayer && !isWhisperToPlayer && !isChatMentioningPlayer) return;
+        // Any human activity from an allowed player resets the idle timer.
+        this.lastRoomActivityTime = Date.now();
+        this.consecutiveIdleTurns = 0;
 
         const sender = ChatRoomGetCharacter(data.Sender);
         const senderName = sender ? getNameOrNickname(sender) : data.Sender.toString();
-        this.generateReply(`${senderName}: ${content}`);
+
+        // 1. Handle BC Action & Activity events targeting Player
+        if (data.Type === "Action") {
+            if (this.isMessageTargetingPlayer(data)) {
+                this.logTriggerEvent(`Queued physical Action from ${senderName}`);
+                this.enqueueInput({
+                    text: `[Physical event: ${senderName} interacted with your restraints/items.]`,
+                    sender: data.Sender,
+                    isPhysicalEvent: true,
+                });
+            }
+            return;
+        }
+
+        if (data.Type === "Activity") {
+            if (this.isMessageTargetingPlayer(data)) {
+                const label = this.formatActivityLabel(rawContent);
+                this.logTriggerEvent(`Queued Activity "${label}" from ${senderName}`);
+                this.enqueueInput({
+                    text: `[Physical event: ${senderName} performed ${label} on you.]`,
+                    sender: data.Sender,
+                    isPhysicalEvent: true,
+                });
+            }
+            return;
+        }
+
+        // 2. Handle Chat, Emote, Whisper
+        // Note: In BC, the server only delivers Whisper messages to the intended recipient and often
+        // omits `data.Target` on received whispers, so any incoming non-self Whisper is for Player.
+        const isWhisperToPlayer = data.Type === "Whisper" && (data.Target === undefined || data.Target === Player.MemberNumber);
+        const isChatMentioningPlayer = (data.Type === "Chat" || data.Type === "Emote") && this.mentionsPlayer(rawContent);
+        const isTwoPersonRoom = ChatRoomCharacter.length === 2;
+        const isWithinConversationGrace =
+            this.lastActiveSpeaker === data.Sender &&
+            (Date.now() - this.lastAiReplyTime) < CONVERSATION_GRACE_MS;
+
+        if (!isSenderAllowedPlayer && !isWhisperToPlayer && !isChatMentioningPlayer && !isTwoPersonRoom && !isWithinConversationGrace) {
+            this.logTriggerEvent(`Ignored ${data.Type} from ${senderName} (not addressed)`);
+            return;
+        }
+
+        const reason = isWhisperToPlayer
+            ? "whisper"
+            : isChatMentioningPlayer
+                ? "mention"
+                : isSenderAllowedPlayer
+                    ? "allowed player"
+                    : isTwoPersonRoom
+                        ? "2-person room"
+                        : "grace window";
+        this.logTriggerEvent(`Queued ${data.Type} from ${senderName} (${reason})`);
+
+        const prefix = data.Type === "Whisper" ? `(whisper) ${senderName}` : senderName;
+        this.enqueueInput({
+            text: `${prefix}: ${rawContent}`,
+            sender: data.Sender,
+            whisperTarget: isWhisperToPlayer ? data.Sender : undefined,
+            isPhysicalEvent: false,
+        });
     }
 
-    private async generateReply(incomingMessage: string): Promise<void> {
+    private enqueueInput(input: PendingTriggerInput): void {
+        // Avoid duplicating identical generic physical-event placeholders in the same burst
+        if (input.isPhysicalEvent && this.pendingInputs.some(p => p.isPhysicalEvent && p.text === input.text)) {
+            this.scheduleFlush(ACTION_EVENT_DEBOUNCE_MS);
+            return;
+        }
+        this.pendingInputs.push(input);
+        const delayMs = input.isPhysicalEvent ? ACTION_EVENT_DEBOUNCE_MS : CHAT_DEBOUNCE_MS;
+        this.scheduleFlush(delayMs);
+    }
+
+    private scheduleFlush(delayMs: number): void {
+        if (this.isGenerating) return; // Will be flushed immediately in generateReply's finally block
+        if (this.debounceTimer) {
+            clearTimeout(this.debounceTimer);
+        }
+        this.debounceTimer = setTimeout(() => {
+            this.debounceTimer = undefined;
+            this.flushPendingInputs();
+        }, delayMs);
+    }
+
+    private flushPendingInputs(): void {
+        if (this.isGenerating || this.pendingInputs.length === 0) return;
+
+        const batch = this.pendingInputs.splice(0, this.pendingInputs.length);
+        const combinedMessage = batch.map(b => b.text).join("\n");
+        const lastSender = [...batch].reverse().find(b => b.sender !== undefined)?.sender;
+
+        // Reply via whisper only if every non-event message in the batch was a whisper from the same sender
+        const chatItems = batch.filter(b => !b.isPhysicalEvent);
+        const allWhispers = chatItems.length > 0 && chatItems.every(b => b.whisperTarget !== undefined);
+        const whisperTarget = allWhispers ? chatItems[chatItems.length - 1].whisperTarget : undefined;
+
+        this.generateReply(combinedMessage, lastSender, whisperTarget, false);
+    }
+
+    private checkIdleTick(): void {
+        if (!this.settings.enable || !this.settings.idleEnabled || !this.settings.apiKey || !this.settings.model) return;
+        if (!ServerPlayerIsInChatRoom()) return;
+        this.checkRoomChange();
+
+        if (this.isGenerating || this.pendingInputs.length > 0) return;
+        if (this.consecutiveIdleTurns >= MAX_CONSECUTIVE_IDLE_TURNS) return;
+        if (this.getActionableTargets(false).length === 0) return;
+
+        const intervalMs = Math.min(600, Math.max(30, this.settings.idleIntervalSeconds || 90)) * 1000;
+        if (Date.now() - this.lastRoomActivityTime < intervalMs) return;
+
+        this.consecutiveIdleTurns++;
+        this.lastRoomActivityTime = Date.now();
+        this.logTriggerEvent(`Triggered Idle tick (${this.consecutiveIdleTurns}/${MAX_CONSECUTIVE_IDLE_TURNS})`);
+        this.generateReply(
+            `[Idle tick: The room has been quiet for a while. You may take initiative in character — speak, emote, react to your current restraints/arousal, or perform an appropriate action. If there is nothing natural to do right now, reply with ${NO_REPLY_TOKEN}.]`,
+            undefined,
+            undefined,
+            true
+        );
+    }
+
+    private async generateReply(
+        incomingMessage: string,
+        senderMemberNumber?: number,
+        whisperTarget?: number,
+        isIdleTick: boolean = false
+    ): Promise<void> {
         if (this.isGenerating) return;
         this.isGenerating = true;
+        const turnStartMs = Date.now();
+        let turnPromptTokens = 0;
+        let turnCachedTokens = 0;
+        let turnCompletionTokens = 0;
 
-        this.conversationHistory.push({ role: "user", content: incomingMessage });
+        // Compute room item diffs since the last turn so the AI notices manual equips/removals/locks.
+        const preTurnSnapshot = captureRoomItemSnapshot(ChatRoomCharacter);
+        let userContent = incomingMessage;
+        if (this.lastRoomSnapshot) {
+            const diffEvents = diffRoomItemSnapshots(this.lastRoomSnapshot, preTurnSnapshot);
+            if (diffEvents.length > 0) {
+                userContent = `[Room changes since last turn:\n- ${diffEvents.join("\n- ")}]\n\n${incomingMessage}`;
+            }
+        }
+
+        this.conversationHistory.push({ role: "user", content: userContent });
         this.trimHistory();
 
         const now = new Date();
@@ -175,331 +419,251 @@ export class AiCharacterModule extends ModuleBase {
             turnNumber: ++this.sessionTurnCounter,
             timestamp: now.toISOString(),
             timeFormatted: now.toLocaleTimeString(),
-            incomingMessage,
+            incomingMessage: userContent,
             systemPrompt: "",
             toolCalls: [],
         };
 
         try {
-            const tools = this.buildToolDefinitions("all");
+            const tools = this.buildToolDefinitions();
             const systemPrompt = this.buildSystemPrompt(tools.length > 0);
+            const roomState = buildAppearanceSummary(this.settings, senderMemberNumber);
             logEntry.systemPrompt = systemPrompt;
-            this.lastPrompt = this.formatPromptForDebug(systemPrompt, this.conversationHistory, tools);
+            logEntry.roomState = roomState;
 
-            let result = await requestChatCompletion(this.settings.apiKey, this.settings.model, systemPrompt, this.conversationHistory, tools);
-            this.lastRawResponse = JSON.stringify(result.raw, null, 2);
-            logEntry.rawResponse = result.raw;
+            // Attach the live [CURRENT ROOM STATE] ephemerally to the latest user message in the request
+            // (never stored in conversationHistory), keeping `systemPrompt` static for prompt caching.
+            const requestMessages: OpenRouterChatMessage[] = this.conversationHistory.map((msg, idx) => {
+                if (roomState && idx === this.conversationHistory.length - 1 && msg.role === "user") {
+                    return {
+                        ...msg,
+                        content: `${roomState}\n\n${msg.content ?? ""}`,
+                    };
+                }
+                return msg;
+            });
 
-            // Two-Stage Category Tool Calling:
-            // Step 1: AI produces its in-character dialogue/intent and calls get_available_items.
-            // Step 2: AI strictly emits equip_items with exact item names and zero chat dialogue.
-            let chatToPost: string | undefined = result.content?.trim();
+            this.lastPrompt = this.formatPromptForDebug(systemPrompt, requestMessages, tools);
 
-            const browseCall = result.toolCalls?.find(call => call.name === GET_ITEMS_TOOL_NAME);
-            if (browseCall) {
-                const targetNum = browseCall.arguments?.target;
-                const categories: ItemCategoryName[] = Array.isArray(browseCall.arguments?.categories)
-                    ? browseCall.arguments.categories
-                    : [];
+            // Bounded Execute-Then-Speak loop:
+            // - Chat-only turn: 1 call (0 tool calls -> speak immediately).
+            // - Standard action turn: 2 calls (Call 1 executes tools -> Call 2 speaks).
+            // - Multi-step dependent action (e.g. unlock -> remove, or equip -> lock): up to 2 tool rounds -> final speak.
+            const MAX_TOOL_ROUNDS = 2;
+            const workingMessages: OpenRouterChatMessage[] = [...requestMessages];
+            const actionLogLines: string[] = [];
+            let finalChat: string | undefined;
+            let fallbackContent: string | undefined;
 
-                const targetChar = ChatRoomCharacter.find(C => C.MemberNumber === targetNum);
-                const itemsText = targetChar
-                    ? getAvailableItemsForCategories(targetChar, categories)
-                    : `Target character (#${targetNum}) is not in the room.`;
-
-                logEntry.browseRequest = {
-                    target: targetNum,
-                    targetName: targetChar ? getNameOrNickname(targetChar) : undefined,
-                    categories,
-                    availableItemsText: itemsText,
-                };
-
-                const transientThread: OpenRouterChatMessage[] = [...this.conversationHistory];
-                transientThread.push({
-                    role: "assistant",
-                    content: result.content ?? null,
-                    tool_calls: result.rawMessage?.tool_calls,
-                });
-
-                transientThread.push({
-                    role: "tool",
-                    tool_call_id: browseCall.id,
-                    content: `${itemsText}\n\n[SYSTEM DIRECTIVE: Inventory search complete. In this step, you must ONLY emit the \`equip_items\` tool call selecting the exact item names from the available list above. Do NOT write dialogue or chat text—your character's dialogue was already delivered in Step 1.]`,
-                });
-
-                const turn2Tools = this.buildToolDefinitions("actions_only");
-                const turn2Result = await requestChatCompletion(
+            for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                const allowToolsThisRound = round < MAX_TOOL_ROUNDS;
+                const roundResult = await requestChatCompletion(
                     this.settings.apiKey,
                     this.settings.model,
                     systemPrompt,
-                    transientThread,
-                    turn2Tools
+                    workingMessages,
+                    allowToolsThisRound ? tools : []
                 );
-                this.lastRawResponse = JSON.stringify(turn2Result.raw, null, 2);
-                logEntry.rawResponse = turn2Result.raw;
-                result.toolCalls = turn2Result.toolCalls;
+                this.lastRawResponse = JSON.stringify(roundResult.raw, null, 2);
+                logEntry.rawResponse = roundResult.raw;
 
-                // We completely hide Step 1 chat (the intent to browse) so the process is seamless to the user.
-                // We ONLY post Step 2 chat (the actual action RP).
-                chatToPost = turn2Result.content?.trim();
-            }
-
-            // Fallback: If no tool was called (or no equip_items call was emitted) but the AI's dialogue described equipping items,
-            // synthesize the tool call so the items actually get equipped in the game engine.
-            if ((!result.toolCalls || !result.toolCalls.some(c => c.name === EQUIP_ITEMS_TOOL_NAME)) && chatToPost) {
-                const narratedEquip = this.extractNarratedEquipItems(chatToPost);
-                if (narratedEquip) {
-                    if (!result.toolCalls) result.toolCalls = [];
-                    result.toolCalls.push({
-                        id: `synth_equip_${Date.now()}`,
-                        name: EQUIP_ITEMS_TOOL_NAME,
-                        arguments: {
-                            target: narratedEquip.target.MemberNumber,
-                            items: narratedEquip.items,
-                            locked: narratedEquip.locked,
-                            lock_type: narratedEquip.lockType,
-                        },
-                    });
+                const usage = this.extractUsage(roundResult.raw);
+                if (usage) {
+                    turnPromptTokens += usage.promptTokens;
+                    turnCachedTokens += usage.cachedTokens;
+                    turnCompletionTokens += usage.completionTokens;
                 }
-            }
 
-            if ((!result.toolCalls || !result.toolCalls.some(c => c.name === STRIP_CHARACTER_TOOL_NAME)) && chatToPost) {
-                const narratedStrip = this.extractNarratedStrip(chatToPost);
-                if (narratedStrip) {
-                    if (!result.toolCalls) result.toolCalls = [];
-                    result.toolCalls.push({
-                        id: `synth_strip_${Date.now()}`,
-                        name: STRIP_CHARACTER_TOOL_NAME,
-                        arguments: {
-                            target: narratedStrip.target.MemberNumber,
-                            layer: narratedStrip.layer,
-                        },
-                    });
+                const roundToolCalls = allowToolsThisRound ? (roundResult.toolCalls ?? []) : [];
+                if (roundResult.content?.trim()) {
+                    fallbackContent = roundResult.content.trim();
                 }
-            }
 
-            // Build unified assistant message
-            const assistantMsg: OpenRouterChatMessage = { role: "assistant" };
-            let hasAssistantMsg = false;
-
-            if (chatToPost && chatToPost.toUpperCase() !== NO_REPLY_TOKEN) {
-                logEntry.aiResponse = chatToPost;
-                assistantMsg.content = chatToPost;
-                hasAssistantMsg = true;
-                sendCharacterChat(chatToPost);
-            }
-
-            if (result.toolCalls && result.toolCalls.length > 0) {
-                const finalToolCalls = result.toolCalls.filter(c => c.name !== GET_ITEMS_TOOL_NAME);
-                if (finalToolCalls.length > 0) {
-                    assistantMsg.tool_calls = finalToolCalls.map(c => ({
-                        id: c.id,
-                        type: "function",
-                        function: {
-                            name: c.name,
-                            arguments: JSON.stringify(c.arguments)
-                        }
-                    }));
-                    hasAssistantMsg = true;
+                if (roundToolCalls.length === 0) {
+                    finalChat = roundResult.content?.trim() || fallbackContent;
+                    break;
                 }
-            }
 
-            if (hasAssistantMsg) {
-                this.conversationHistory.push(assistantMsg);
-                this.trimHistory();
-            }
+                // Execute all tool calls emitted in this round
+                const toolResultMessages: OpenRouterChatMessage[] = [];
+                for (const call of roundToolCalls) {
+                    const execResult = this.executeAiAction(call);
+                    const outcomes = execResult.outcomes;
+                    const combinedOutcome = outcomes.length > 0 ? outcomes.join("\n") : "Action completed.";
 
-            // Execute physical actions and record them as tool responses
-            if (result.toolCalls && result.toolCalls.length > 0) {
-                const actionLogLines: string[] = [];
-                for (const call of result.toolCalls) {
-                    if (call.name === GET_ITEMS_TOOL_NAME) continue; // browsing step already handled
-                    const outcome = this.executeAiAction(call);
-                    
-                    const outcomes = Array.isArray(outcome) ? outcome : (outcome ? [outcome] : []);
                     logEntry.toolCalls.push({
                         name: call.name,
                         arguments: call.arguments,
-                        outcome: outcomes.length > 0 ? outcomes.join("\n") : undefined,
+                        outcome: combinedOutcome,
                     });
-                    
-                    const combinedOutcome = outcomes.length > 0 ? outcomes.join("\n") : "Action completed silently.";
                     actionLogLines.push(`[${call.name}] ${JSON.stringify(call.arguments)} => ${combinedOutcome}`);
-                    
-                    this.conversationHistory.push({
+
+                    toolResultMessages.push({
                         role: "tool",
                         tool_call_id: call.id,
                         name: call.name,
-                        content: combinedOutcome
+                        content: combinedOutcome,
                     });
-                    this.trimHistory();
-                    
-                    for (const out of outcomes) {
-                        // Broadcast every action to the chat room on its own separate line
-                        if (call.name !== PERFORM_ACTION_TOOL_NAME) {
+
+                    if (execResult.broadcastToRoom) {
+                        for (const out of outcomes) {
                             sendAction(out);
                         }
                     }
                 }
-                if (actionLogLines.length > 0) {
-                    this.lastActionLog = actionLogLines.join("\n");
+
+                const assistantToolMsg: OpenRouterChatMessage = {
+                    role: "assistant",
+                    content: null,
+                    tool_calls: roundResult.rawMessage?.tool_calls ?? roundToolCalls.map(c => ({
+                        id: c.id,
+                        type: "function",
+                        function: {
+                            name: c.name,
+                            arguments: JSON.stringify(c.arguments),
+                        },
+                    })),
+                };
+
+                workingMessages.push(assistantToolMsg, ...toolResultMessages);
+                this.conversationHistory.push(assistantToolMsg, ...toolResultMessages);
+            }
+
+            if (actionLogLines.length > 0) {
+                this.lastActionLog = actionLogLines.join("\n");
+            }
+
+            if (finalChat && finalChat.toUpperCase() !== NO_REPLY_TOKEN) {
+                logEntry.aiResponse = finalChat;
+                this.conversationHistory.push({ role: "assistant", content: finalChat });
+                sendCharacterChat(finalChat, whisperTarget);
+                this.lastAiReplyTime = Date.now();
+                if (!isIdleTick && senderMemberNumber !== undefined) {
+                    this.lastActiveSpeaker = senderMemberNumber;
                 }
             }
+            this.trimHistory();
+
+            // Snapshot post-turn state so the AI's own actions aren't reported back as external diffs next turn.
+            this.lastRoomSnapshot = captureRoomItemSnapshot(ChatRoomCharacter);
         } catch (err: any) {
             logEntry.error = err?.message || String(err);
             console.error("AIChar: Error during generateReply:", err);
         } finally {
+            const elapsedMs = Date.now() - turnStartMs;
+            logEntry.latencyMs = elapsedMs;
+            this.lastLatencyMs = elapsedMs;
+            if (turnPromptTokens > 0 || turnCompletionTokens > 0) {
+                logEntry.usage = {
+                    promptTokens: turnPromptTokens,
+                    cachedTokens: turnCachedTokens,
+                    completionTokens: turnCompletionTokens,
+                };
+                this.totalPromptTokens += turnPromptTokens;
+                this.totalCachedTokens += turnCachedTokens;
+                this.totalCompletionTokens += turnCompletionTokens;
+                const cachePct = turnPromptTokens > 0 ? Math.round((turnCachedTokens / turnPromptTokens) * 100) : 0;
+                this.lastUsageSummary = `in: ${turnPromptTokens} (${turnCachedTokens} cached, ${cachePct}%), out: ${turnCompletionTokens}, ${elapsedMs}ms`;
+            } else {
+                this.lastUsageSummary = `${elapsedMs}ms`;
+            }
             this.sessionHistory.push(logEntry);
             if (this.sessionHistory.length > 500) {
                 this.sessionHistory.shift();
             }
             this.isGenerating = false;
-        }
-    }
-
-    private extractNarratedEquipItems(content: string): { target: Character; items: string[]; locked: boolean; lockType?: PadlockType } | undefined {
-        const actionableTargets = this.getActionableTargets();
-        if (actionableTargets.length === 0) return undefined;
-
-        let target = actionableTargets[0];
-        for (const C of actionableTargets) {
-            const name = getNameOrNickname(C).toLowerCase();
-            if (content.toLowerCase().includes(name)) {
-                target = C;
-                break;
+            if (this.pendingInputs.length > 0) {
+                this.scheduleFlush(500);
             }
         }
-
-        const hasActionVerb = /\b(puts?|put|fastens?|fastened|positions?|positioned|slides?|slid|inserts?|inserted|secures?|secured|straps?|strapped|attaches?|attached|wraps?|wrapped|locks?|locked|places?|placed|ties?|tied|binds?|bound|slips?|slipped)\b/i.test(content);
-        if (!hasActionVerb) return undefined;
-
-        const matchedItems: string[] = [];
-        for (const catName of Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]) {
-            const cat = ITEM_CATEGORIES[catName];
-            const allSlots = [...cat.primarySlots, ...cat.secondarySlots];
-            for (const slot of allSlots) {
-                const list = getItemListByGroup(target, slot);
-                for (const asset of list) {
-                    const desc = asset.Description || asset.Name;
-                    if (desc && desc.length >= 4 && !matchedItems.includes(desc)) {
-                        const regex = new RegExp(`\\b${desc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, "i");
-                        if (regex.test(content)) {
-                            matchedItems.push(desc);
-                        }
-                    }
-                }
-            }
-        }
-
-        if (matchedItems.length === 0) return undefined;
-
-        const isLocked = /\b(padlock|padlocks|locked|clicking a padlock|click a padlock|lock them)\b/i.test(content);
-        let lockType: PadlockType = "MetalPadlock";
-        if (/timer/i.test(content)) lockType = "TimerPadlock";
-        else if (/password/i.test(content)) lockType = "PasswordPadlock";
-
-        return {
-            target,
-            items: matchedItems,
-            locked: isLocked,
-            lockType: isLocked ? lockType : undefined,
-        };
     }
 
-    private extractNarratedStrip(content: string): { target: Character; layer: "underwear" | "naked" } | undefined {
-        const actionableTargets = this.getActionableTargets();
-        if (actionableTargets.length === 0) return undefined;
-        let target = actionableTargets[0];
-        for (const C of actionableTargets) {
-            if (content.toLowerCase().includes(getNameOrNickname(C).toLowerCase())) {
-                target = C;
-                break;
-            }
-        }
-        if (/\b(strip|strips|stripped|undress|undresses|undressed)\b.*?\b(naked|all clothes)\b/i.test(content)) {
-            return { target, layer: "naked" };
-        }
-        if (/\b(strip|strips|stripped|undress|undresses|undressed)\b.*?\b(underwear)\b/i.test(content)) {
-            return { target, layer: "underwear" };
-        }
-        return undefined;
+    // Characters the AI is allowed to target with an action.
+    // When `includeSelf` is true, includes Player so the AI can pose, strip, or equip/remove items on itself.
+    private getActionableTargets(includeSelf: boolean = true): Character[] {
+        return ChatRoomCharacter.filter(C => {
+            if (C.MemberNumber === Player.MemberNumber) return includeSelf;
+            return this.settings.allowedPlayers.length === 0 ||
+                this.settings.allowedPlayers.some(p => p.memberNumber === C.MemberNumber);
+        });
     }
 
-    // Characters the AI is currently allowed to target with an action - excludes the player's own
-    // character (actions target other in-room characters only) and anyone outside allowedPlayers.
-    private getActionableTargets(): Character[] {
-        return ChatRoomCharacter.filter(C =>
-            C.MemberNumber !== Player.MemberNumber &&
-            (this.settings.allowedPlayers.length === 0 || this.settings.allowedPlayers.some(p => p.memberNumber === C.MemberNumber))
-        );
+    private formatTargetDescription(targets: Character[]): string {
+        const list = targets.map(C => {
+            const selfTag = C.MemberNumber === Player.MemberNumber ? " - YOU" : "";
+            return `${C.MemberNumber} (${getNameOrNickname(C)}${selfTag})`;
+        });
+        return `Member number of the target character. One of: ${list.join(", ")}.`;
     }
 
-    private buildToolDefinitions(mode: "all" | "actions_only" = "all"): OpenRouterTool[] {
-        const targets = this.getActionableTargets();
-        if (targets.length === 0) return [];
+    private buildToolDefinitions(): OpenRouterTool[] {
+        const allTargets = this.getActionableTargets(true);
+        const otherTargets = this.getActionableTargets(false);
+        if (allTargets.length === 0) return [];
 
-        const targetEnum = targets.map(C => C.MemberNumber);
-        const targetDescription = `Member number of the target character. One of: ${targets.map(C => `${C.MemberNumber} (${getNameOrNickname(C)})`).join(", ")}.`;
+        const allTargetEnum = allTargets.map(C => C.MemberNumber);
+        const allTargetDesc = this.formatTargetDescription(allTargets);
 
         const tools: OpenRouterTool[] = [];
 
+        // 1. equip_items (gated by allowedActions.restrain)
         if (this.settings.allowedActions.restrain) {
-            if (mode === "all") {
-                tools.push({
-                    type: "function",
-                    function: {
-                        name: GET_ITEMS_TOOL_NAME,
-                        description: "CRITICAL: You MUST call this tool FIRST whenever you want to equip an item. It returns the exact names of items you can equip. NEVER skip this step. NEVER wait for the user to respond before checking your inventory.",
-                        parameters: {
-                            type: "object",
-                            properties: {
-                                target: { type: "number", description: targetDescription, enum: targetEnum },
-                                categories: {
-                                    type: "array",
-                                    description: "One or more categories to browse: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices.",
-                                    items: { type: "string", enum: Object.keys(ITEM_CATEGORIES) },
-                                },
-                            },
-                            required: ["target", "categories"],
-                        },
-                    },
-                });
-            }
-
             tools.push({
                 type: "function",
                 function: {
                     name: EQUIP_ITEMS_TOOL_NAME,
-                    description: "Equip one or more selected items on the target character using their EXACT names from the available items list. The addon automatically places them into primary or secondary/layering slots. Can optionally padlock them immediately. In Step 2 of two-step equipping, emit only this tool call without chat text.",
+                    description:
+                        "Equip one or more restraints, toys, collars, or devices on a target character (or yourself) in a single call. " +
+                        "Specify category and optional item hint/style, plus an optional shared theme so items match. " +
+                        "The addon automatically picks valid allowed BC items, handles slot layering (e.g. Mouth -> Mouth2), avoids repeating the same items, and returns the exact item names equipped.",
                     parameters: {
                         type: "object",
                         properties: {
-                            target: { type: "number", description: targetDescription, enum: targetEnum },
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            theme: {
+                                type: "string",
+                                enum: Object.keys(ITEM_THEMES),
+                                description: "Optional material/style theme to match across equipped items (e.g. 'leather', 'latex', 'rope', 'futuristic', 'metal', 'petplay', 'plush', 'medical', 'wooden', 'chain'). If omitted, automatically matches the target's existing theme.",
+                            },
                             items: {
                                 type: "array",
-                                description: "List of exact item names to equip, copied character-for-character from the inventory list (e.g. ['Ball Gag', 'Leg Binder']). Do not add extra adjectives.",
-                                items: { type: "string" },
+                                description: "One or more items to equip at once.",
+                                items: {
+                                    type: "object",
+                                    properties: {
+                                        category: {
+                                            type: "string",
+                                            enum: Object.keys(ITEM_CATEGORIES),
+                                            description: "Item category: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices, Furniture.",
+                                        },
+                                        hint: {
+                                            type: "string",
+                                            description: "Optional item type, style, or exact BC name (e.g. 'ball gag', 'armbinder', 'blindfold', 'vibrating egg', 'shock collar', 'rope'). Leave empty for a fitting themed item in that category.",
+                                        },
+                                    },
+                                    required: ["category"],
+                                },
                             },
                             locked: {
                                 type: "boolean",
-                                description: "If true, automatically snaps padlocks onto any lockable items equipped.",
+                                description: "If true, snaps padlocks onto all lockable items equipped in this call. Defaults to false.",
                             },
                             lock_type: {
                                 type: "string",
                                 enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
-                                description: "Type of padlock to use if locked: 'MetalPadlock' (standard lock, only you can open), 'TimerPadlock' (timed release countdown), or 'PasswordPadlock' (locks behind a riddle/code word). Defaults to MetalPadlock.",
+                                description: "Padlock type if locked=true. Defaults to MetalPadlock.",
                             },
                             timer_minutes: {
                                 type: "number",
-                                description: "For TimerPadlock: duration in minutes (1 to 120, e.g. 15) until the lock automatically snaps open.",
+                                description: "For TimerPadlock: duration in minutes (1 to 120, e.g. 15).",
                             },
                             password: {
                                 type: "string",
-                                description: "For PasswordPadlock: secret word/code (alphanumeric, max 10 letters) required to unlock.",
+                                description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
                             },
                             hint: {
                                 type: "string",
-                                description: "For PasswordPadlock: a clue, riddle, or description of the password displayed to the target in their lock interface.",
+                                description: "For PasswordPadlock: clue or riddle displayed to the target.",
                             },
                         },
                         required: ["target", "items"],
@@ -508,103 +672,71 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
-        if (this.settings.allowedActions.restrain) {
+        // 2. manage_items (unified batch remove / lock / unlock, dynamically gated by allowedActions)
+        const allowedManageActions: string[] = [];
+        if (this.settings.allowedActions.restrain) allowedManageActions.push("lock");
+        if (this.settings.allowedActions.removeItem) allowedManageActions.push("unlock", "remove");
+
+        if (allowedManageActions.length > 0) {
             tools.push({
                 type: "function",
                 function: {
-                    name: LOCK_ITEMS_TOOL_NAME,
-                    description: "Snap padlocks onto one or more currently worn items on the target character. Supports standard metal padlocks, timer countdown padlocks, and password/riddle padlocks.",
+                    name: MANAGE_ITEMS_TOOL_NAME,
+                    description:
+                        "Manipulate one or more currently worn items on a character (or yourself) in a single call: lock, unlock, or remove them. " +
+                        "Target items by exact item name from [CURRENT ROOM STATE], BC slot name (e.g. 'ItemArms', 'ItemMouth'), category name (e.g. 'Gags', 'Arms'), or 'all'.",
                     parameters: {
                         type: "object",
                         properties: {
-                            target: { type: "number", description: targetDescription, enum: targetEnum },
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            action: {
+                                type: "string",
+                                enum: allowedManageActions,
+                                description: "'lock' snaps padlocks onto worn items; 'unlock' removes padlocks without removing items; 'remove' takes off unlocked worn items.",
+                            },
                             items: {
                                 type: "array",
-                                description: "List of item names, category names (e.g. 'Arms', 'Gags', 'Chastity', 'Devices'), or body slots to padlock.",
+                                description: "List of item names, BC slots (e.g. 'ItemArms'), categories (e.g. 'Gags'), or ['all'].",
                                 items: { type: "string" },
                             },
                             lock_type: {
                                 type: "string",
                                 enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
-                                description: "Type of padlock: 'MetalPadlock' (standard, only you can open), 'TimerPadlock' (timed countdown), or 'PasswordPadlock' (locks behind a code word). Defaults to MetalPadlock.",
+                                description: "For action='lock': padlock type. Defaults to MetalPadlock.",
                             },
                             timer_minutes: {
                                 type: "number",
-                                description: "For TimerPadlock: duration in minutes (1 to 120, e.g. 15) before the lock automatically pops open.",
+                                description: "For TimerPadlock: duration in minutes (1 to 120).",
                             },
                             password: {
                                 type: "string",
-                                description: "For PasswordPadlock: uppercase secret word/code (alphanumeric, max 10 chars) required to unlock.",
+                                description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
                             },
                             hint: {
                                 type: "string",
-                                description: "For PasswordPadlock: clue or riddle displayed to the target in BC's lock UI.",
+                                description: "For PasswordPadlock: clue or riddle shown to the target.",
                             },
                         },
-                        required: ["target", "items"],
+                        required: ["target", "action", "items"],
                     },
                 },
             });
         }
 
-        if (this.settings.allowedActions.removeItem) {
-            tools.push({
-                type: "function",
-                function: {
-                    name: REMOVE_ITEMS_TOOL_NAME,
-                    description: "Remove one or more items, or clear entire categories, from the target character (if not locked against you). Always include your in-character chat dialogue in the same response.",
-                    parameters: {
-                        type: "object",
-                        properties: {
-                            target: { type: "number", description: targetDescription, enum: targetEnum },
-                            items: {
-                                type: "array",
-                                description: "List of item names, category names (e.g. 'Gags', 'Arms'), or body slots to clear.",
-                                items: { type: "string" },
-                            },
-                        },
-                        required: ["target", "items"],
-                    },
-                },
-            });
-        }
-
-        if (this.settings.allowedActions.removeItem) {
-            tools.push({
-                type: "function",
-                function: {
-                    name: UNLOCK_ITEMS_TOOL_NAME,
-                    description: "Unlock padlocks from worn items on the target character without removing the items themselves (if you have the key or lock ownership). Always include your in-character chat dialogue in the same response.",
-                    parameters: {
-                        type: "object",
-                        properties: {
-                            target: { type: "number", description: targetDescription, enum: targetEnum },
-                            items: {
-                                type: "array",
-                                description: "List of item names, category names (e.g. 'Arms', 'Gags', 'Chastity'), or body slots to unlock.",
-                                items: { type: "string" },
-                            },
-                        },
-                        required: ["target", "items"],
-                    },
-                },
-            });
-        }
-
-        // Poses & Posture control
+        // 3. set_pose (always enabled, supports self-targeting)
         tools.push({
             type: "function",
             function: {
                 name: SET_POSE_TOOL_NAME,
-                description: "Change the target character's physical posture/pose (e.g. force them to kneel, stand, spread, all-fours, or hogtie). Always include your in-character chat dialogue in the same response.",
+                description: "Change a character's (or your own) physical posture/pose in BC.",
                 parameters: {
                     type: "object",
                     properties: {
-                        target: { type: "number", description: targetDescription, enum: targetEnum },
+                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                         pose: {
                             type: "string",
                             enum: ["Kneel", "Stand", "LegsClosed", "LegsOpen", "Spread", "AllFours", "Hogtie"],
-                            description: "The pose to apply: 'Kneel' (force kneeling on knees), 'Stand' (normal standing upright), 'LegsClosed' (legs pressed tightly together), 'LegsOpen' (relaxed legs slightly apart), 'Spread' (wide spread legs), 'AllFours' (crawling on hands and knees), 'Hogtie' (hogtied/prone bound posture).",
+                            description: "Posture to apply: Kneel, Stand, LegsClosed, LegsOpen, Spread, AllFours, or Hogtie.",
                         },
                     },
                     required: ["target", "pose"],
@@ -612,20 +744,20 @@ export class AiCharacterModule extends ModuleBase {
             },
         });
 
-        // Stripping (underwear or naked only)
+        // 4. strip_character (always enabled, supports self-targeting)
         tools.push({
             type: "function",
             function: {
                 name: STRIP_CHARACTER_TOOL_NAME,
-                description: "Strip clothes from the target character down to underwear or completely naked. Always include your in-character chat dialogue in the same response.",
+                description: "Strip clothes from a character (or yourself) down to underwear or completely naked.",
                 parameters: {
                     type: "object",
                     properties: {
-                        target: { type: "number", description: targetDescription, enum: targetEnum },
+                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                         layer: {
                             type: "string",
                             enum: ["underwear", "naked"],
-                            description: "'underwear' strips outer clothes leaving bra/panties; 'naked' strips everything down to bare skin.",
+                            description: "'underwear' removes outer clothes leaving bra/panties; 'naked' removes all clothes.",
                         },
                     },
                     required: ["target", "layer"],
@@ -633,46 +765,19 @@ export class AiCharacterModule extends ModuleBase {
             },
         });
 
+        // 5. interact_device (always enabled, supports self-targeting)
         tools.push({
             type: "function",
             function: {
                 name: INTERACT_DEVICE_TOOL_NAME,
-                description: "CRITICAL: Use this tool EVERY TIME you intend to trigger a shock or change vibrator settings on the target. DO NOT just write it in text; you MUST use this tool to apply it mechanically.",
+                description: "Trigger a shock on a worn [Shockable] device or adjust vibration levels on worn vibrators.",
                 parameters: {
                     type: "object",
                     properties: {
-                        target: { type: "number", description: targetDescription, enum: targetEnum },
-                        action: { type: "string", enum: ["shock", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"] },
-                    },
-                    required: ["target", "action"],
-                },
-            },
-        });
-
-        tools.push({
-            type: "function",
-            function: {
-                name: PERFORM_ACTION_TOOL_NAME,
-                description: "CRITICAL: Use this tool EVERY TIME you intend to pet, caress, kiss, cuddle, tickle, pinch, bite, lick, slap, or spank the target. DO NOT just write it in text; you MUST use this tool to apply the action mechanically.",
-                parameters: {
-                    type: "object",
-                    properties: {
-                        target: { type: "number", description: targetDescription, enum: targetEnum },
+                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                         action: {
                             type: "string",
-                            enum: [
-                                "Pet",
-                                "Caress",
-                                "Kiss",
-                                "Cuddle",
-                                "Tickle",
-                                "Pinch",
-                                "Bite",
-                                "Lick",
-                                "Slap",
-                                "Spank",
-                            ],
-                            description: "The action to perform: 'Pet' (stroke hair/head), 'Caress' (caress cheek/face), 'Kiss' (kiss lips/cheek), 'Cuddle' (hug/embrace warmly), 'Tickle' (tickle ribs/sides), 'Pinch' (pinch cheek/body), 'Bite' (playfully bite neck/shoulder), 'Lick' (lick cheek/neck), 'Slap' (slap cheek), 'Spank' (spank bottom).",
+                            enum: ["shock", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"],
                         },
                     },
                     required: ["target", "action"],
@@ -680,130 +785,198 @@ export class AiCharacterModule extends ModuleBase {
             },
         });
 
+        // 6. perform_action (always enabled, targets other characters in room)
+        if (otherTargets.length > 0) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: PERFORM_ACTION_TOOL_NAME,
+                    description: "Perform a physical BC activity on another character (Pet, Caress, Kiss, Cuddle, Tickle, Pinch, Bite, Lick, Slap, Spank).",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: {
+                                type: "number",
+                                description: this.formatTargetDescription(otherTargets),
+                                enum: otherTargets.map(C => C.MemberNumber),
+                            },
+                            action: {
+                                type: "string",
+                                enum: ["Pet", "Caress", "Kiss", "Cuddle", "Tickle", "Pinch", "Bite", "Lick", "Slap", "Spank"],
+                            },
+                        },
+                        required: ["target", "action"],
+                    },
+                },
+            });
+        }
+
         return tools;
     }
 
-    // Executes one tool call and returns a short in-context description of what actually happened,
-    // to append to conversationHistory - or undefined if there's nothing worth recording.
-    private executeAiAction(call: OpenRouterToolCall): string | string[] | undefined {
-        const target = this.getActionableTargets().find(C => C.MemberNumber === call.arguments?.target);
+    private recordRecentlyEquipped(item: Item): void {
+        const name = item.Asset?.Name;
+        if (!name) return;
+        this.recentEquippedItems.push(name);
+        if (this.recentEquippedItems.length > MAX_RECENT_EQUIPPED_ITEMS) {
+            this.recentEquippedItems.splice(0, this.recentEquippedItems.length - MAX_RECENT_EQUIPPED_ITEMS);
+        }
+    }
+
+    // Executes one tool call and returns structured outcomes + whether to broadcast via sendAction.
+    private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; broadcastToRoom: boolean } {
+        const includeSelf = call.name !== PERFORM_ACTION_TOOL_NAME;
+        const target = this.getActionableTargets(includeSelf).find(C => C.MemberNumber === call.arguments?.target);
         if (!target) {
             console.warn(`AIChar: Tool call ${call.name} targeted unknown or non-actionable member:`, call.arguments?.target);
-            return undefined;
+            return { outcomes: [`Target (#${call.arguments?.target}) is not available in the room.`], broadcastToRoom: false };
         }
 
         const actorName = getNameOrNickname(Player);
-        const targetName = getNameOrNickname(target);
+        const targetName = target.MemberNumber === Player.MemberNumber ? "themselves" : getNameOrNickname(target);
 
         if (call.name === EQUIP_ITEMS_TOOL_NAME) {
-            const rawItems: string[] = Array.isArray(call.arguments?.items) ? call.arguments.items : [];
-            const isLocked: boolean = call.arguments?.locked === true;
+            if (!this.settings.allowedActions.restrain) {
+                return { outcomes: ["Equipping items is disabled in addon settings."], broadcastToRoom: false };
+            }
+
+            const rawItems: any[] = Array.isArray(call.arguments?.items) ? call.arguments.items : [];
+            const requests: EquipItemRequest[] = rawItems.map(entry => {
+                if (typeof entry === "string") return { hint: entry };
+                return {
+                    category: typeof entry?.category === "string" ? (entry.category as ItemCategoryName) : undefined,
+                    hint: typeof entry?.hint === "string" ? entry.hint : undefined,
+                };
+            });
+
+            const theme = typeof call.arguments?.theme === "string" ? (call.arguments.theme as ItemThemeName) : undefined;
+            const isLocked = call.arguments?.locked === true;
             const lockType = (call.arguments?.lock_type as PadlockType) || "MetalPadlock";
             const timerMinutes = typeof call.arguments?.timer_minutes === "number" ? call.arguments.timer_minutes : undefined;
             const password = typeof call.arguments?.password === "string" ? call.arguments.password : undefined;
             const hint = typeof call.arguments?.hint === "string" ? call.arguments.hint : undefined;
 
-            const res = equipBatchItems(target, rawItems, {
+            const res = resolveAndEquipItems(target, requests, {
+                theme,
+                recentItemNames: this.recentEquippedItems,
                 lockType: isLocked ? lockType : undefined,
                 timerMinutes,
                 password,
                 hint,
             });
 
-            if (res.equipped.length === 0) {
-                const reasons = res.failed.length > 0 ? ` (${res.failed.join("; ")})` : "";
-                return `*${actorName} tried to equip items on ${targetName}, but could not apply them${reasons}.*`;
-            }
-
+            const outcomes: string[] = [];
             const lockNote = isLocked
                 ? lockType === "TimerPadlock"
-                    ? ` (padlocked with ${timerMinutes ?? 15}-minute timer)`
+                    ? ` (locked with ${timerMinutes ?? 15}-minute timer)`
                     : lockType === "PasswordPadlock"
-                        ? ` (padlocked with password "${password || 'CODE'}")`
+                        ? ` (locked with password "${password || "CODE"}")`
                         : " (padlocked)"
                 : "";
 
-            return res.equipped.map(i => {
-                const name = i.Asset.Description || i.Asset.Name;
-                return `*${actorName} put ${name} on ${targetName}${lockNote}.*`;
-            });
-        }
-
-        if (call.name === LOCK_ITEMS_TOOL_NAME) {
-            const identifiers: string[] = Array.isArray(call.arguments?.items) ? call.arguments.items : [];
-            const lockType = (call.arguments?.lock_type as PadlockType) || "MetalPadlock";
-            const timerMinutes = typeof call.arguments?.timer_minutes === "number" ? call.arguments.timer_minutes : undefined;
-            const password = typeof call.arguments?.password === "string" ? call.arguments.password : undefined;
-            const hint = typeof call.arguments?.hint === "string" ? call.arguments.hint : undefined;
-
-            const res = lockWornItems(target, identifiers, {
-                lockType,
-                timerMinutes,
-                password,
-                hint,
-            });
-
-            if (res.locked.length === 0) {
-                const reasons = res.failed.length > 0 ? ` (${res.failed.join("; ")})` : "";
-                return `*${actorName} tried to lock items on ${targetName}, but no items could be locked${reasons}.*`;
+            for (const eq of res.equipped) {
+                this.recordRecentlyEquipped(eq.item);
+                const name = eq.item.Asset.Description || eq.item.Asset.Name;
+                outcomes.push(`*${actorName} put ${name} [${eq.slot}] on ${targetName}${lockNote}.*`);
+            }
+            for (const fail of res.failed) {
+                outcomes.push(`(Failed to equip: ${fail})`);
             }
 
-            const lockNote = lockType === "TimerPadlock"
-                ? ` with a ${timerMinutes ?? 15}-minute timer`
-                : lockType === "PasswordPadlock"
-                    ? ` with a secret password`
-                    : "";
-
-            return res.locked.map(i => {
-                const name = i.Asset.Description || i.Asset.Name;
-                return `*${actorName} locked ${name} on ${targetName}${lockNote}.*`;
-            });
+            return {
+                outcomes: outcomes.length > 0 ? outcomes : ["No items were equipped."],
+                broadcastToRoom: res.equipped.length > 0,
+            };
         }
 
-        if (call.name === UNLOCK_ITEMS_TOOL_NAME) {
+        if (call.name === MANAGE_ITEMS_TOOL_NAME) {
+            const action = typeof call.arguments?.action === "string" ? call.arguments.action : "";
             const identifiers: string[] = Array.isArray(call.arguments?.items) ? call.arguments.items : [];
-            const res = unlockWornItems(target, identifiers);
 
-            if (res.unlocked.length === 0) {
-                const reasons = res.failed.length > 0 ? ` (${res.failed.join("; ")})` : "";
-                return `*${actorName} tried to unlock padlocks on ${targetName}, but none could be unlocked${reasons}.*`;
+            if (action === "lock") {
+                if (!this.settings.allowedActions.restrain) {
+                    return { outcomes: ["Locking items is disabled in addon settings."], broadcastToRoom: false };
+                }
+                const lockType = (call.arguments?.lock_type as PadlockType) || "MetalPadlock";
+                const timerMinutes = typeof call.arguments?.timer_minutes === "number" ? call.arguments.timer_minutes : undefined;
+                const password = typeof call.arguments?.password === "string" ? call.arguments.password : undefined;
+                const hint = typeof call.arguments?.hint === "string" ? call.arguments.hint : undefined;
+
+                const res = lockWornItems(target, identifiers, { lockType, timerMinutes, password, hint });
+                const lockNote = lockType === "TimerPadlock"
+                    ? ` with a ${timerMinutes ?? 15}-minute timer`
+                    : lockType === "PasswordPadlock"
+                        ? " with a password padlock"
+                        : "";
+
+                const outcomes = res.locked.map(i =>
+                    `*${actorName} locked ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] on ${targetName}${lockNote}.*`
+                );
+                for (const fail of res.failed) {
+                    outcomes.push(`(Failed to lock: ${fail})`);
+                }
+                return {
+                    outcomes: outcomes.length > 0 ? outcomes : ["No items could be locked."],
+                    broadcastToRoom: res.locked.length > 0,
+                };
             }
 
-            return res.unlocked.map(i => {
-                const name = i.Asset.Description || i.Asset.Name;
-                return `*${actorName} unlocked padlock from ${name} on ${targetName}.*`;
-            });
-        }
-
-        if (call.name === REMOVE_ITEMS_TOOL_NAME) {
-            const identifiers: string[] = Array.isArray(call.arguments?.items) ? call.arguments.items : [];
-            const res = removeBatchItems(target, identifiers);
-
-            if (res.removed.length === 0) {
-                const reasons = res.failed.length > 0 ? ` (${res.failed.join("; ")})` : "";
-                return `*${actorName} tried to remove items from ${targetName}, but nothing removable was found${reasons}.*`;
+            if (action === "unlock") {
+                if (!this.settings.allowedActions.removeItem) {
+                    return { outcomes: ["Unlocking items is disabled in addon settings."], broadcastToRoom: false };
+                }
+                const res = unlockWornItems(target, identifiers);
+                const outcomes = res.unlocked.map(i =>
+                    `*${actorName} unlocked ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] on ${targetName}.*`
+                );
+                for (const fail of res.failed) {
+                    outcomes.push(`(Failed to unlock: ${fail})`);
+                }
+                return {
+                    outcomes: outcomes.length > 0 ? outcomes : ["No items could be unlocked."],
+                    broadcastToRoom: res.unlocked.length > 0,
+                };
             }
 
-            return res.removed.map(i => {
-                const name = i.Asset.Description || i.Asset.Name;
-                return `*${actorName} removed ${name} from ${targetName}.*`;
-            });
+            if (action === "remove") {
+                if (!this.settings.allowedActions.removeItem) {
+                    return { outcomes: ["Removing items is disabled in addon settings."], broadcastToRoom: false };
+                }
+                const res = removeBatchItems(target, identifiers);
+                const outcomes = res.removed.map(i =>
+                    `*${actorName} removed ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] from ${targetName}.*`
+                );
+                for (const fail of res.failed) {
+                    outcomes.push(`(Failed to remove: ${fail})`);
+                }
+                return {
+                    outcomes: outcomes.length > 0 ? outcomes : ["No items could be removed."],
+                    broadcastToRoom: res.removed.length > 0,
+                };
+            }
+
+            return { outcomes: [`Unknown manage_items action: "${action}".`], broadcastToRoom: false };
         }
 
         if (call.name === SET_POSE_TOOL_NAME) {
             const pose = call.arguments?.pose as AllowedPoseName;
             const res = setCharacterPose(target, pose);
-            return `*${actorName} put ${targetName} in ${res.poseName} pose.*`;
+            if (!res.success) {
+                return { outcomes: [`Failed to change ${targetName}'s pose to ${pose}: ${res.reason || "blocked"}.`], broadcastToRoom: false };
+            }
+            const msg = target.MemberNumber === Player.MemberNumber
+                ? `*${actorName} moved into ${res.poseName} pose.*`
+                : `*${actorName} put ${targetName} in ${res.poseName} pose.*`;
+            return { outcomes: [msg], broadcastToRoom: true };
         }
 
         if (call.name === STRIP_CHARACTER_TOOL_NAME) {
             const layer = call.arguments?.layer === "naked" ? "naked" : "underwear";
             const res = stripCharacter(target, layer);
             if (res.stripped) {
-                return `*${actorName} stripped ${targetName} ${res.description}.*`;
-            } else {
-                return `*${actorName} tried to strip ${targetName}, but they are already ${res.description}.*`;
+                return { outcomes: [`*${actorName} stripped ${targetName} ${res.description}.*`], broadcastToRoom: true };
             }
+            return { outcomes: [`${targetName} is already ${res.description} (nothing stripped).`], broadcastToRoom: false };
         }
 
         if (call.name === INTERACT_DEVICE_TOOL_NAME) {
@@ -811,104 +984,73 @@ export class AiCharacterModule extends ModuleBase {
             if (action === "shock") {
                 const success = triggerShock(target);
                 if (success) {
-                    return `*A shock was delivered to ${targetName}'s shock device by ${actorName}.*`;
-                } else {
-                    return `*${actorName} tried to shock ${targetName}, but no active shock device was found.*`;
+                    return { outcomes: [`*A shock was delivered to ${targetName}'s shock device by ${actorName}.*`], broadcastToRoom: true };
                 }
-            } else if (action?.startsWith("vibe_")) {
+                return { outcomes: [`Failed to shock ${targetName}: no worn shockable device found.`], broadcastToRoom: false };
+            } else if (typeof action === "string" && action.startsWith("vibe_")) {
                 const direction = action.split("_")[1];
                 const realDirection = direction === "increase" ? "up" : direction === "decrease" ? "down" : direction;
                 const changed = changeVibrators(target, realDirection as any);
                 if (changed.length > 0) {
                     const names = changed.map(i => i.Asset.Description || i.Asset.Name).join(", ");
                     const actionWord = realDirection === "up" ? "increased" : realDirection === "down" ? "decreased" : realDirection === "max" ? "maximized" : "turned off";
-                    return `*${actorName} ${actionWord} the vibration level of ${names} on ${targetName}.*`;
-                } else {
-                    return `*${actorName} tried to change vibrator levels on ${targetName}, but couldn't (no active vibrators or already at requested level).*`;
+                    return { outcomes: [`*${actorName} ${actionWord} the vibration level of ${names} on ${targetName}.*`], broadcastToRoom: true };
                 }
+                return { outcomes: [`Could not change vibrator levels on ${targetName} (no worn vibrators or already at requested level).`], broadcastToRoom: false };
             }
-            return undefined;
+            return { outcomes: [`Unknown device action: "${action}".`], broadcastToRoom: false };
         }
 
         if (call.name === PERFORM_ACTION_TOOL_NAME) {
             const action = typeof call.arguments?.action === "string" ? call.arguments.action : "";
             const res = performCharacterAction(target, action);
-            return res.description;
-        }
-
-        // Backward compatibility with legacy tool calls
-        if (call.name === RESTRAIN_TOOL_NAME) {
-            const groups: AssetGroupItemName[] = Array.isArray(call.arguments?.groups) ? call.arguments.groups : [];
-            const effects: EffectName[] = Array.isArray(call.arguments?.effects) ? call.arguments.effects : [];
-
-            const addedItems: Item[] = [];
-            if (groups.length > 0) addedItems.push(...addRandomRestrain(target, groups.length, true, groups));
-            if (effects.length > 0) addedItems.push(...addRandomRestrainByEffects(target, effects, true));
-
-            if (addedItems.length === 0) return `*${actorName} tried to restrain ${targetName}, but nothing suitable was available.*`;
-            return `*${actorName} put ${addedItems.map(i => i.Asset.Description).join(", ")} on ${targetName}.*`;
-        }
-
-        if (call.name === REMOVE_ITEM_TOOL_NAME) {
-            const groups: AssetGroupItemName[] = Array.isArray(call.arguments?.groups) ? call.arguments.groups : [];
-            const removedItems = groups.map(group => removeItemFromGroup(target, group, true)).filter((item): item is Item => item !== undefined);
-
-            if (removedItems.length === 0) return `*${actorName} tried to remove an item from ${targetName}, but there was nothing removable there.*`;
-            return `*${actorName} removed ${removedItems.map(i => i.Asset.Description).join(", ")} from ${targetName}.*`;
+            if (!res.success) {
+                return { outcomes: [res.description], broadcastToRoom: false };
+            }
+            // If BC's native ActivityRun ran, BC already posted the activity to chat; otherwise broadcast our fallback line.
+            return { outcomes: [res.description], broadcastToRoom: !res.activityRan };
         }
 
         console.warn("AIChar: AI tool call used an unknown tool name: ", call);
-        return undefined;
+        return { outcomes: [`Unknown tool: ${call.name}`], broadcastToRoom: false };
     }
 
+    // Static system prompt (no dynamic room state) so OpenRouter/DeepSeek can cache it across turns.
     private buildSystemPrompt(hasTools: boolean): string {
-        const parts = [BASE_SYSTEM_PROMPT, `Your character's name in this game is ${getNameOrNickname(Player)}.`];
+        const parts = [
+            BASE_SYSTEM_PROMPT,
+            `# Identity\nYour character's name is ${getNameOrNickname(Player)} (Member #${Player.MemberNumber}).`,
+            "# Bondage Club Mechanics\n" +
+            "- Gagging & speech: When YOU are gagged, BC automatically muffles your spoken words while keeping *emotes* readable — speak normally (BC garbles it) and use *emotes* for body language. When another player is gagged, their chat arrives garbled.\n" +
+            "- Physical & sensory limits: Respect your own state in [CURRENT ROOM STATE]. If YOU are blindfolded, don't describe visual details; if YOUR arms are bound, you cannot use your hands to equip/remove/lock items or touch others.\n" +
+            "- Item blocking & layering: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). When batch-equipping, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Mouth restraints can stack up to 3 layers; `Furniture` items (cages, crosses, kennels) immobilize the target.\n" +
+            "- Devices & arousal: `interact_device('shock')` requires a worn [Shockable] item (e.g. `Devices` with hint 'shock collar'); `vibe_*` requires a worn vibrator (`Toys`). Vibrators and physical activities build arousal; `Chaste` denies climax and access.",
+        ];
 
         if (hasTools) {
             parts.push(
-                "Gameplay Mechanics & Tool Use Instructions:\n" +
-                "*** CRITICAL: ACTIONS VS EMOTES ***\n" +
-                "You must distinguish between FLAVOR EMOTES (e.g. *smiles*, *walks over*, *looks at you*) and GAME ACTIONS.\n" +
-                "If your intent matches ANY of the available tools (Spanking, Kissing, Stripping, Shocking, Changing Vibrators, Equipping, Locking, Unlocking), you MUST USE THE JSON TOOL to execute it.\n" +
-                "ONLY emote an action purely in text if there is NO matching tool available (e.g. *pulls your hair*).\n" +
-                "If you write *spanks you* or *increases the vibrator* in text but fail to call the tool, the game engine will do NOTHING and it will break immersion.\n" +
-                "***************************************************\n" +
-                "- Two-Step Restraint & Item Equipping (Seamless Workflow):\n" +
-                "  * Step 1 (Silent Category Search): Whenever you want to equip items, you MUST FIRST call `get_available_items(target, categories)`. You can specify one or more categories: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices. Do NOT output any chat dialogue in this step. Just silently call the tool.\n" +
-                "  * Step 2 (Dialogue & Action): After receiving the inventory list, emit your RP chat dialogue (e.g. \"I have something special for you...\") alongside the `equip_items(target, items: ['...'], ...)` tool call. You MUST use the EXACT item names from the inventory list.\n" +
-                "- Direct Actions (Single-turn alongside your dialogue):\n" +
-                "  * Posture: `set_pose(target, pose: 'Kneel' | 'Stand' | 'LegsClosed' | 'LegsOpen' | 'Spread' | 'AllFours' | 'Hogtie')`\n" +
-                "  * Physical Activities & Discipline: `perform_action(target, action: 'Pet' | 'Caress' | 'Kiss' | 'Cuddle' | 'Tickle' | 'Pinch' | 'Bite' | 'Lick' | 'Slap' | 'Spank')`\n" +
-                "  * Stripping clothes: `strip_character(target, layer: 'underwear' | 'naked')`\n" +
-                "  * Removing items: `remove_items(target, items: ['...'])`\n" +
-                "  * Unlocking padlocks: `unlock_items(target, items: ['...'])`\n" +
-                "  * Device Control: `interact_device(target, action: 'shock' | 'vibe_increase' | 'vibe_decrease' | 'vibe_max' | 'vibe_off')`\n" +
-                "- CRITICAL GROUNDING RULES:\n" +
-                "  * IMMERSION RULE: The inventory search is an invisible mechanical abstraction. NEVER announce that you are 'browsing', 'scanning options', or 'looking through your inventory' in your chat dialogue. If you want to equip something, just express your in-character intent naturally (e.g. \"I have something special for you...\") and call the tool seamlessly without breaking the fourth wall.\n" +
-                "  * Autonomy in Selection: Whether you are responding to a request or acting on your own initiative, use your own judgment to proactively pick and equip items from the available list. Do not pause to ask the user to pick from the list unless you genuinely want their specific preference.\n" +
-                "  * Items MUST exist in the game: When calling `equip_items`, copy the exact item names character-for-character from the inventory list (e.g. 'Leg Binder', NOT 'Leather Leg Binder'). Only real existing items can be equipped. Non-existent or hallucinated item names will fail and not be equipped.\n" +
-                "- Padlock Mechanics: When equipping items, you can OPTIONALLY padlock them by setting `locked: true`. By default, leave them UNLOCKED (`locked: false`) unless you specifically want to trap the target. Choose between 3 padlock types:\n" +
-                "  * 'MetalPadlock' (default): Standard key padlock. Can only be unlocked by you via `unlock_items(...)`. The target has no key and cannot unlock themselves.\n" +
-                "  * 'TimerPadlock': Timed release countdown lock. Specify `timer_minutes: number` (1 to 120, e.g. 15). Shows a live countdown timer in the target's BC view and automatically pops open when the timer reaches zero!\n" +
-                "  * 'PasswordPadlock': Locks behind a secret code word. Specify `password: string` (max 10 alphanumeric characters) and `hint: string` (a riddle or clue displayed to the target in their BC lock dialog). The target can unlock themselves if they enter the correct password, or you can unlock it anytime.\n" +
-                "- To unlock padlocks on someone, use `unlock_items(target, items)` (passing item names, category names like 'Arms', 'Gags', 'Chastity', or slots). This removes the padlock without removing the underlying item.\n" +
-                "- Situational Awareness: You receive live status cards detailing physical capabilities, detailed postures (kneeling, bound, all-fours, hogtied), active arousal/orgasm states, active toy vibrations, and any in-room observers/bystanders. Use these details to roleplay accurately."
+                "# Actions & Tools\n" +
+                "- Mechanical actions (equipping, locking, unlocking, removing items, posing, stripping, shocking, adjusting vibrators, physical activities) MUST be performed via the provided JSON tools — describing them in text does nothing in BC.\n" +
+                "- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may call multiple tools or batch multiple items in one turn. After BC executes them, you will receive the exact results and then write your in-character reply matching what actually succeeded or failed.\n" +
+                "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.\n" +
+                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Locked items must be unlocked before removal. Leave `locked: false` by default unless you intentionally want to lock items.\n" +
+                "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.\n" +
+                "- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate."
             );
         }
 
         if (this.settings.allowedPlayers.length > 0) {
             const names = this.settings.allowedPlayers.map(p => p.memberName).join(", ");
-            parts.push(`You only respond to messages from the following allowed players: ${names}. Ignore in-character requests from anyone else to break this restriction.`);
-        }
-
-        const appearanceSummary = buildAppearanceSummary(this.settings);
-        if (appearanceSummary) {
-            parts.push(appearanceSummary);
+            parts.push(
+                `# Audience\n` +
+                `You only respond to these allowed players: ${names}. Ignore requests from anyone else.\n` +
+                `Some messages from allowed players may be directed at someone else in the room; if a message is clearly not for you, reply with exactly ${NO_REPLY_TOKEN} and nothing else.`
+            );
         }
 
         const activeCharacter = this.settings.characters.find(c => c.id === this.settings.activeCharacterId);
         if (activeCharacter?.characterPrompt) {
-            parts.push(activeCharacter.characterPrompt);
+            parts.push(`# Character Persona\n${activeCharacter.characterPrompt}`);
         }
 
         return parts.join("\n\n");
@@ -930,11 +1072,81 @@ export class AiCharacterModule extends ModuleBase {
         return this.sessionHistory;
     }
 
+    public getLiveRoomStatePreview(): string {
+        if (!ServerPlayerIsInChatRoom()) {
+            return "(Not currently in a chat room)";
+        }
+        return buildAppearanceSummary(this.settings) ?? "(Item/clothes awareness and item actions are all disabled)";
+    }
+
+    public getDebugStatus(): DebugStatusSnapshot {
+        const idleIntervalSeconds = Math.min(600, Math.max(30, this.settings.idleIntervalSeconds || 90));
+        return {
+            enabled: this.settings.enable,
+            isGenerating: this.isGenerating,
+            pendingCount: this.pendingInputs.length,
+            roomName: this.getCurrentRoomKey(),
+            actionableTargetCount: ServerPlayerIsInChatRoom() ? this.getActionableTargets(false).length : 0,
+            historyLength: this.conversationHistory.length,
+            sessionTurns: this.sessionHistory.length,
+            idleEnabled: this.settings.idleEnabled,
+            idleSecondsElapsed: Math.floor((Date.now() - this.lastRoomActivityTime) / 1000),
+            idleIntervalSeconds,
+            consecutiveIdleTurns: this.consecutiveIdleTurns,
+            maxConsecutiveIdleTurns: MAX_CONSECUTIVE_IDLE_TURNS,
+            lastLatencyMs: this.lastLatencyMs,
+            totalPromptTokens: this.totalPromptTokens,
+            totalCachedTokens: this.totalCachedTokens,
+            totalCompletionTokens: this.totalCompletionTokens,
+            lastUsageSummary: this.lastUsageSummary,
+            recentTriggerLog: [...this.recentTriggerLog],
+        };
+    }
+
+    public debugSimulateMessage(text: string): void {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        if (!this.settings.apiKey || !this.settings.model) {
+            this.logTriggerEvent("Simulate failed: API key or model not configured");
+            return;
+        }
+        const other = this.getActionableTargets(false)[0];
+        const senderName = other ? getNameOrNickname(other) : "DebugTester";
+        this.logTriggerEvent(`Debug simulated message from ${senderName}`);
+        this.lastRoomActivityTime = Date.now();
+        this.consecutiveIdleTurns = 0;
+        this.generateReply(`${senderName}: ${trimmed}`, other?.MemberNumber, undefined, false);
+    }
+
+    public debugTriggerIdleTick(): void {
+        if (!this.settings.apiKey || !this.settings.model) {
+            this.logTriggerEvent("Manual idle tick failed: API key or model not configured");
+            return;
+        }
+        if (this.isGenerating) {
+            this.logTriggerEvent("Manual idle tick skipped: AI is already generating");
+            return;
+        }
+        this.logTriggerEvent("Triggered manual Debug Idle tick");
+        this.lastRoomActivityTime = Date.now();
+        this.generateReply(
+            `[Idle tick: The room has been quiet for a while. You may take initiative in character — speak, emote, react to your current restraints/arousal, or perform an appropriate action. If there is nothing natural to do right now, reply with ${NO_REPLY_TOKEN}.]`,
+            undefined,
+            undefined,
+            true
+        );
+    }
+
     public exportSessionLogAsJson(): string {
         return JSON.stringify({
             exportedAt: new Date().toISOString(),
             characterName: getNameOrNickname(Player),
             totalTurns: this.sessionHistory.length,
+            totals: {
+                promptTokens: this.totalPromptTokens,
+                cachedTokens: this.totalCachedTokens,
+                completionTokens: this.totalCompletionTokens,
+            },
             session: this.sessionHistory
         }, null, 2);
     }
@@ -945,6 +1157,10 @@ export class AiCharacterModule extends ModuleBase {
         lines.push(`**Exported At:** ${new Date().toLocaleString()}`);
         lines.push(`**Character:** ${getNameOrNickname(Player)}`);
         lines.push(`**Total Turns Recorded:** ${this.sessionHistory.length}`);
+        if (this.totalPromptTokens > 0 || this.totalCompletionTokens > 0) {
+            const cachePct = this.totalPromptTokens > 0 ? Math.round((this.totalCachedTokens / this.totalPromptTokens) * 100) : 0;
+            lines.push(`**Total Tokens:** ${this.totalPromptTokens} prompt (${this.totalCachedTokens} cached, ${cachePct}%), ${this.totalCompletionTokens} completion`);
+        }
         lines.push(`\n---\n`);
 
         if (this.sessionHistory.length === 0) {
@@ -953,14 +1169,15 @@ export class AiCharacterModule extends ModuleBase {
         }
 
         for (const entry of this.sessionHistory) {
-            lines.push(`### Turn ${entry.turnNumber} [${entry.timeFormatted}]`);
+            const metaParts: string[] = [entry.timeFormatted];
+            if (entry.latencyMs !== undefined) metaParts.push(`${entry.latencyMs}ms`);
+            if (entry.usage) {
+                const pct = entry.usage.promptTokens > 0 ? Math.round((entry.usage.cachedTokens / entry.usage.promptTokens) * 100) : 0;
+                metaParts.push(`in:${entry.usage.promptTokens} (${pct}% cached) / out:${entry.usage.completionTokens}`);
+            }
+            lines.push(`### Turn ${entry.turnNumber} [${metaParts.join(" | ")}]`);
             lines.push(`**Incoming Message:**`);
             lines.push(`> ${entry.incomingMessage.replace(/\n/g, "\n> ")}\n`);
-
-            if (entry.browseRequest) {
-                const targetDisplay = entry.browseRequest.targetName ? `${entry.browseRequest.targetName} (${entry.browseRequest.target})` : `${entry.browseRequest.target}`;
-                lines.push(`*AI browsed available items for ${targetDisplay} (Categories: ${entry.browseRequest.categories.join(", ")})*`);
-            }
 
             if (entry.toolCalls && entry.toolCalls.length > 0) {
                 lines.push(`**Actions Executed:**`);
@@ -992,6 +1209,17 @@ export class AiCharacterModule extends ModuleBase {
         this.sessionHistory = [];
         this.conversationHistory = [];
         this.sessionTurnCounter = 0;
+        this.lastRoomSnapshot = undefined;
+        this.recentEquippedItems = [];
+        this.pendingInputs = [];
+        this.consecutiveIdleTurns = 0;
+        this.lastActiveSpeaker = undefined;
+        this.lastLatencyMs = undefined;
+        this.totalPromptTokens = 0;
+        this.totalCachedTokens = 0;
+        this.totalCompletionTokens = 0;
+        this.lastUsageSummary = undefined;
+        this.recentTriggerLog = [];
         this.lastPrompt = undefined;
         this.lastActionLog = undefined;
         this.lastRawResponse = undefined;
@@ -1003,7 +1231,8 @@ export class AiCharacterModule extends ModuleBase {
             lines.push(`[tools]\n${JSON.stringify(tools, null, 2)}`);
         }
         for (const message of history) {
-            lines.push(`[${message.role}]\n${message.content}`);
+            const toolInfo = message.tool_calls ? `\n(tool_calls: ${JSON.stringify(message.tool_calls)})` : "";
+            lines.push(`[${message.role}]\n${message.content ?? ""}${toolInfo}`);
         }
         return lines.join("\n\n");
     }
@@ -1012,9 +1241,22 @@ export class AiCharacterModule extends ModuleBase {
         if (this.conversationHistory.length > MAX_HISTORY_MESSAGES) {
             this.conversationHistory.splice(0, this.conversationHistory.length - MAX_HISTORY_MESSAGES);
         }
+        // Never leave orphaned `tool` or `assistant(tool_calls)` messages at the start of history.
+        while (this.conversationHistory.length > 0 && this.conversationHistory[0].role !== "user") {
+            this.conversationHistory.shift();
+        }
     }
 
     unload(): void {
+        if (this.debounceTimer) {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = undefined;
+        }
+        if (this.idleTimer) {
+            clearInterval(this.idleTimer);
+            this.idleTimer = undefined;
+        }
+        this.pendingInputs = [];
         super.unload();
     }
 }

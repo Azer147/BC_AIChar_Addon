@@ -28,14 +28,51 @@ export function sendActionMessage(message: string): void {
 	sendAction(message);
 }
 
-// Sends a normal (non-hidden) chat message to the room, as if the character typed it.
-export function sendCharacterChat(message: string): void {
+// Sends a normal (non-hidden) chat message to the room, or a whisper if `whisperTarget` is provided.
+// Splits multi-line replies into clean separate BC chat/emote lines so newlines aren't squished together,
+// and applies BC's SpeechGarble to spoken dialogue when Player is gagged while keeping *emotes* readable.
+export function sendCharacterChat(message: string, whisperTarget?: number): void {
 	if (!ServerPlayerIsInChatRoom()) return;
-	ServerSend("ChatRoomChat", {
-		Content: message,
-		Type: "Chat",
-		Target: undefined,
-	});
+
+	const lines = message
+		.split(/\r?\n+/)
+		.map(line => line.trim())
+		.filter(line => line.length > 0);
+
+	for (const rawLine of lines) {
+		// Prevent accidentally glued emotes like "*...**...*"
+		const line = rawLine.replace(/\*(\s*)\*/g, "* *");
+
+		// Standalone *emote* line in public chat -> send as native BC Emote (no SpeechGarble)
+		const isStandaloneEmote = line.startsWith("*") && line.endsWith("*") && line.length >= 3 && line.indexOf("*", 1) === line.length - 1;
+		if (whisperTarget === undefined && isStandaloneEmote) {
+			ServerSend("ChatRoomChat", {
+				Content: line.slice(1, -1).trim(),
+				Type: "Emote",
+				Target: undefined,
+			});
+			continue;
+		}
+
+		let finalMessage = line;
+		if (typeof SpeechGarble === "function") {
+			finalMessage = line
+				.split(/(\*[^*]+\*)/g)
+				.map(part => {
+					if (!part || (part.startsWith("*") && part.endsWith("*") && part.length >= 2)) {
+						return part;
+					}
+					return SpeechGarble(Player, part);
+				})
+				.join("");
+		}
+
+		ServerSend("ChatRoomChat", {
+			Content: finalMessage,
+			Type: whisperTarget !== undefined ? "Whisper" : "Chat",
+			Target: whisperTarget,
+		});
+	}
 }
 
 export interface ChatButton {

@@ -1,5 +1,5 @@
 import StorageManager from "./StorageManager";
-import { CloneAndRandomizeList } from "./utility";
+import { CloneAndRandomizeList, isCharacterNakedAdv, isClothe, isCosplay, isItem, stripNakedCharacterAdv } from "./utility";
 
 
 	// From AssetGroupItemName
@@ -908,8 +908,10 @@ export function setItemPropertyValue(obj: ItemProperties, property: string, valu
 
 
 export type PadlockType = "MetalPadlock" | "TimerPadlock" | "PasswordPadlock";
-export type ItemCategoryName = "Gags" | "Arms" | "Legs" | "Collars" | "Sensory" | "Body" | "Chastity" | "Toys" | "Devices";
+export type ItemCategoryName = "Gags" | "Arms" | "Legs" | "Collars" | "Sensory" | "Body" | "Chastity" | "Toys" | "Devices" | "Furniture";
+export type ItemThemeName = "leather" | "latex" | "rope" | "futuristic" | "metal" | "petplay" | "plush" | "medical" | "wooden" | "chain" | "bondage";
 export type AllowedPoseName = "Kneel" | "Stand" | "LegsClosed" | "LegsOpen" | "Spread" | "AllFours" | "Hogtie";
+
 export interface LockItemOptions {
     lockType?: PadlockType;
     timerMinutes?: number;
@@ -917,11 +919,21 @@ export interface LockItemOptions {
     hint?: string;
 }
 
+export interface EquipItemRequest {
+    category?: ItemCategoryName;
+    hint?: string;
+}
+
+export interface ResolveEquipOptions extends LockItemOptions {
+    theme?: ItemThemeName;
+    recentItemNames?: string[];
+}
+
 export interface ItemCategoryDefinition {
     name: string;
     description: string;
-    primarySlots: any[];
-    secondarySlots: any[];
+    primarySlots: AssetGroupItemName[];
+    secondarySlots: AssetGroupItemName[];
 }
 
 export const ITEM_CATEGORIES: Record<ItemCategoryName, ItemCategoryDefinition> = {
@@ -930,13 +942,141 @@ export const ITEM_CATEGORIES: Record<ItemCategoryName, ItemCategoryDefinition> =
     Legs: { name: "Legs", description: "Legbinders, ankle cuffs", primarySlots: ["ItemLegs"], secondarySlots: ["ItemFeet", "ItemBoots"] },
     Collars: { name: "Collars", description: "Collars and leashes", primarySlots: ["ItemNeck"], secondarySlots: ["ItemNeckRestraints", "ItemNeckAccessories"] },
     Sensory: { name: "Sensory", description: "Blindfolds, hoods, earmuffs", primarySlots: ["ItemHead"], secondarySlots: ["ItemHood", "ItemEars", "ItemNose"] },
-    Body: { name: "Body", description: "Harnesses, corsets, belts", primarySlots: ["ItemTorso", "ItemPelvis"], secondarySlots: ["ItemBreast"] },
+    Body: { name: "Body", description: "Harnesses, corsets, belts", primarySlots: ["ItemTorso", "ItemPelvis"], secondarySlots: ["ItemTorso2", "ItemBreast"] },
     Chastity: { name: "Chastity", description: "Chastity belts and bras", primarySlots: ["ItemPelvis", "ItemVulva", "ItemVulvaPiercings", "ItemBreast"], secondarySlots: [] },
     Toys: { name: "Toys", description: "Vibrators, plugs, dildos", primarySlots: ["ItemVulva", "ItemButt"], secondarySlots: ["ItemNipples", "ItemNipplesPiercings"] },
-    Devices: { name: "Devices", description: "Shock collars, remote triggers", primarySlots: ["ItemNeckAccessories"], secondarySlots: [] },
+    Devices: { name: "Devices", description: "Shock collars, remote triggers", primarySlots: ["ItemNeckAccessories"], secondarySlots: ["ItemDevices"] },
+    Furniture: { name: "Furniture", description: "Cages, crosses, kennels, furniture devices", primarySlots: ["ItemDevices"], secondarySlots: [] },
 };
 
-function describeItemMechanicalEffects(asset: Asset, isLayer: boolean) { return ""; }
+export interface ItemThemeDefinition {
+    keywords: string[];
+    fetishes?: FetishName[];
+}
+
+export const ITEM_THEMES: Record<ItemThemeName, ItemThemeDefinition> = {
+    leather: { keywords: ["leather", "strap", "belt", "buckle", "harness", "corset", "armbinder"] },
+    latex: { keywords: ["latex", "rubber", "catsuit", "glossy", "inflatable", "hood", "gasmask"], fetishes: ["Latex"] },
+    rope: { keywords: ["rope", "hemp", "shibari", "knot", "cord", "twine", "hogtie"], fetishes: ["Rope"] },
+    futuristic: { keywords: ["futuristic", "cyber", "scifi", "sci-fi", "tech", "visor", "electronic", "laser", "android"] },
+    metal: { keywords: ["metal", "steel", "iron", "heavy", "cuff", "shackle", "manacle", "bar", "cage"], fetishes: ["Metal"] },
+    petplay: { keywords: ["pet", "puppy", "kitty", "pony", "leash", "collar", "muzzle", "paw", "tail", "kennel", "bit"], fetishes: ["Pet"] },
+    plush: { keywords: ["plush", "fluffy", "soft", "mitt", "bunny", "cute", "padded"] },
+    medical: { keywords: ["medical", "strait", "hospital", "clinic", "surgical", "nurse", "table", "drip", "speculum"] },
+    wooden: { keywords: ["wood", "wooden", "stock", "yoke", "pillory", "cross", "horse", "frame"] },
+    chain: { keywords: ["chain", "chained", "shackle", "padlock", "spreader"] },
+    bondage: { keywords: ["bondage", "restraint", "binder", "gag", "blindfold", "cuff"] },
+};
+
+const FRIENDLY_SLOT_ALIASES: Record<string, AssetGroupItemName[]> = {
+    mouth: ["ItemMouth", "ItemMouth2", "ItemMouth3"],
+    "mouth (layer 2)": ["ItemMouth2"],
+    "mouth (layer 3)": ["ItemMouth3"],
+    arms: ["ItemArms"],
+    hands: ["ItemHands"],
+    legs: ["ItemLegs"],
+    feet: ["ItemFeet"],
+    boots: ["ItemBoots"],
+    neck: ["ItemNeck"],
+    "neck restraints": ["ItemNeckRestraints"],
+    "neck accessories": ["ItemNeckAccessories"],
+    "head/eyes": ["ItemHead"],
+    head: ["ItemHead"],
+    eyes: ["ItemHead"],
+    hood: ["ItemHood"],
+    ears: ["ItemEars"],
+    nose: ["ItemNose"],
+    "pelvis/chastity": ["ItemPelvis"],
+    pelvis: ["ItemPelvis"],
+    torso: ["ItemTorso"],
+    "harness/torso 2": ["ItemTorso2"],
+    torso2: ["ItemTorso2"],
+    breasts: ["ItemBreast"],
+    breast: ["ItemBreast"],
+    vulva: ["ItemVulva"],
+    piercings: ["ItemVulvaPiercings", "ItemNipplesPiercings"],
+    butt: ["ItemButt"],
+    nipples: ["ItemNipples"],
+    devices: ["ItemDevices", "ItemNeckAccessories"],
+    furniture: ["ItemDevices"],
+};
+
+function applyPadlockToItem(target: Character, item: Item, options?: LockItemOptions): boolean {
+    if (!options?.lockType || !item.Asset?.AllowLock) return false;
+    const lock = options.lockType || "MetalPadlock";
+    InventoryLock(target, item, lock, Player.MemberNumber as any);
+    if (lock === "TimerPadlock") {
+        const mins = typeof options.timerMinutes === "number" && options.timerMinutes > 0
+            ? Math.min(120, Math.max(1, options.timerMinutes))
+            : 15;
+        item.Property = item.Property || {};
+        item.Property.RemoveTimer = Math.round(CurrentTime + mins * 60000);
+    } else if (lock === "PasswordPadlock") {
+        const cleanPwd = (options.password || "CODE").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10).toUpperCase() || "CODE";
+        item.Property = item.Property || {};
+        item.Property.Password = cleanPwd;
+        if (options.hint) item.Property.Hint = options.hint;
+    }
+    return true;
+}
+
+function scoreAssetForTheme(asset: Asset, theme: ItemThemeName): number {
+    const def = ITEM_THEMES[theme];
+    if (!def) return 0;
+    const haystack = `${asset.Name} ${asset.Description || ""}`.toLowerCase();
+    let score = 0;
+    for (const kw of def.keywords) {
+        if (haystack.includes(kw)) score += 60;
+    }
+    if (def.fetishes && asset.Fetish) {
+        for (const f of def.fetishes) {
+            if (asset.Fetish.includes(f)) score += 80;
+        }
+    }
+    return score;
+}
+
+/**
+ * Infers the dominant restraint theme already worn by the target character, if any.
+ */
+export function inferTargetTheme(target: Character): ItemThemeName | undefined {
+    const scores: Partial<Record<ItemThemeName, number>> = {};
+    for (const item of target.Appearance) {
+        if (!item.Asset || !isItem(item)) continue;
+        for (const theme of Object.keys(ITEM_THEMES) as ItemThemeName[]) {
+            if (theme === "bondage") continue; // too generic to infer as a specific theme
+            const s = scoreAssetForTheme(item.Asset, theme);
+            if (s > 0) {
+                scores[theme] = (scores[theme] ?? 0) + s;
+            }
+        }
+    }
+    let bestTheme: ItemThemeName | undefined;
+    let bestScore = 0;
+    for (const [theme, score] of Object.entries(scores)) {
+        if (score && score > bestScore) {
+            bestScore = score;
+            bestTheme = theme as ItemThemeName;
+        }
+    }
+    return bestTheme;
+}
+
+/**
+ * Checks whether an item is a vibrator (even if currently turned off).
+ */
+export function isVibratorItem(item: Item): boolean {
+    if (!item?.Asset) return false;
+    const prop = item.Property as any;
+    if (typeof prop?.Intensity === "number") return true;
+    if (typeof prop?.Mode === "string" && ["Off", "Low", "Medium", "High", "Maximum", "Random", "Escalate", "Tease", "Deny", "Edge"].includes(prop.Mode)) {
+        return true;
+    }
+    if (item.Asset.Archetype === "vibrating") return true;
+    if (item.Asset.Effect?.includes("Vibrating") || item.Asset.AllowEffect?.includes("Vibrating")) return true;
+    if (prop?.Effect?.includes("Vibrating")) return true;
+    return false;
+}
 
 export function getAvailableItemsForCategories(target: Character, categoryNames: ItemCategoryName[]): string {
     const blocks: string[] = [];
@@ -945,7 +1085,7 @@ export function getAvailableItemsForCategories(target: Character, categoryNames:
         if (!catDef) continue;
         const catLines: string[] = [];
         const seenNames = new Set<string>();
-        
+
         for (const slot of catDef.primarySlots) {
             const currentItem = InventoryGet(target, slot);
             if (currentItem) {
@@ -958,7 +1098,7 @@ export function getAvailableItemsForCategories(target: Character, categoryNames:
                 }
             }
         }
-        
+
         for (const slot of catDef.secondarySlots) {
             if (!InventoryGroupIsBlocked(target, slot) && !InventoryGet(target, slot)) {
                 const available = getItemListByGroup(target, slot).sort(() => Math.random() - 0.5);
@@ -973,91 +1113,252 @@ export function getAvailableItemsForCategories(target: Character, categoryNames:
     return blocks.length > 0 ? blocks.join("\n\n") : "No items available.";
 }
 
-export function equipBatchItems(target: Character, items: string[], options?: LockItemOptions): { equipped: Item[]; failed: string[] } {
-    const locked = !!options?.lockType;
-    const lockType = options?.lockType;
-    const equipped: Item[] = [];
+/**
+ * Resolves intent-based item requests (category + optional hint + optional theme) against
+ * the target's full allowed BC catalog, respecting primary->secondary slot layering,
+ * BC permissions/prerequisites, theme matching, and anti-repetition variety.
+ */
+export function resolveAndEquipItems(
+    target: Character,
+    requests: EquipItemRequest[],
+    options?: ResolveEquipOptions
+): { equipped: { item: Item; slot: AssetGroupItemName }[]; failed: string[] } {
+    const equipped: { item: Item; slot: AssetGroupItemName }[] = [];
     const failed: string[] = [];
-    
-    for (const itemName of items) {
-        const clean = itemName.trim().toLowerCase();
-        let assetMatch: Asset | undefined;
-        let groupMatch: AssetGroup | undefined;
-        
-        for (const G of AssetGroup) {
-            if (!G.IsRestraint && !G.IsItem) continue;
-            for (const A of Asset) {
-                if (A.Group.Name === G.Name && (A.Name.toLowerCase() === clean || (A.Description && A.Description.toLowerCase() === clean))) {
-                    if (InventoryAllow(target, A)) {
-                        assetMatch = A;
-                        groupMatch = G;
-                        break;
+
+    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { equipped, failed: ["Cannot equip items on yourself while your arms/hands are bound."] };
+    }
+
+    const effectiveTheme = options?.theme ?? inferTargetTheme(target);
+    const recentSet = new Set((options?.recentItemNames ?? []).map(n => n.toLowerCase()));
+
+    for (const req of requests) {
+        const catDef = req.category ? ITEM_CATEGORIES[req.category] : undefined;
+        const hint = req.hint?.trim() || "";
+        const hintLower = hint.toLowerCase();
+        const hintTokens = hintLower.split(/[^a-z0-9]+/).filter(t => t.length >= 3);
+
+        const candidateSlots: AssetGroupItemName[] = catDef
+            ? [...catDef.primarySlots, ...catDef.secondarySlots]
+            : [...restraintSlotList, "ItemDevices"];
+
+        const freeSlots: AssetGroupItemName[] = [];
+        for (const slot of candidateSlots) {
+            if (!InventoryGet(target, slot) && !InventoryGroupIsBlocked(target, slot)) {
+                freeSlots.push(slot);
+            }
+        }
+
+        if (freeSlots.length === 0) {
+            const label = req.hint ? `${req.category ?? "Item"} (${req.hint})` : (req.category ?? "Item");
+            failed.push(`${label}: all matching slots are already occupied or blocked`);
+            continue;
+        }
+
+        let bestChoice: { asset: Asset; slot: AssetGroupItemName; score: number } | undefined;
+
+        for (let slotIdx = 0; slotIdx < freeSlots.length; slotIdx++) {
+            const slot = freeSlots[slotIdx];
+            const available = getItemListByGroup(target, slot);
+            if (available.length === 0) continue;
+
+            // Slight preference for primary/earlier slots unless a later slot has a stronger hint match.
+            const slotPriorityBonus = Math.max(0, 20 - slotIdx * 5);
+
+            for (const asset of available) {
+                const nameLower = asset.Name.toLowerCase();
+                const descLower = (asset.Description || "").toLowerCase();
+                const haystack = `${nameLower} ${descLower}`;
+
+                let score = slotPriorityBonus + Math.random() * 15;
+
+                if (hintLower.length > 0) {
+                    if (nameLower === hintLower || descLower === hintLower) {
+                        score += 1000;
+                    } else if (descLower.includes(hintLower) || nameLower.includes(hintLower)) {
+                        score += 350;
+                    } else if (hintTokens.length > 0) {
+                        let matchedTokens = 0;
+                        for (const token of hintTokens) {
+                            if (haystack.includes(token)) matchedTokens++;
+                        }
+                        score += matchedTokens * 90;
                     }
+                }
+
+                if (effectiveTheme) {
+                    score += scoreAssetForTheme(asset, effectiveTheme);
+                }
+
+                if (recentSet.has(nameLower) || (descLower && recentSet.has(descLower))) {
+                    score -= 45;
+                }
+
+                if (!bestChoice || score > bestChoice.score) {
+                    bestChoice = { asset, slot, score };
                 }
             }
-            if (assetMatch) break;
         }
-        
-        if (assetMatch && groupMatch) {
-            InventoryWear(target, assetMatch.Name, groupMatch.Name);
-            const item = InventoryGet(target, groupMatch.Name);
-            if (item) {
-                if (locked && item.Asset.AllowLock) {
-                    const lock = lockType || "MetalPadlock";
-                    let member = Player.MemberNumber;
-                    InventoryLock(target, item, lock, member as any);
-                    if (lock === "TimerPadlock" && options?.timerMinutes) {
-                        item.Property = item.Property || {};
-                        item.Property.RemoveTimer = Math.round(CurrentTime + options.timerMinutes * 60000);
-                    } else if (lock === "PasswordPadlock" && options?.password) {
-                        item.Property = item.Property || {};
-                        item.Property.Password = options.password.toUpperCase();
-                        if (options.hint) item.Property.Hint = options.hint;
-                    }
-                }
-                equipped.push(item);
-            } else {
-                failed.push(itemName);
+
+        if (!bestChoice) {
+            const label = req.hint ? `${req.category ?? "Item"} (${req.hint})` : (req.category ?? "Item");
+            failed.push(`${label}: no allowed items available for target`);
+            continue;
+        }
+
+        InventoryWear(target, bestChoice.asset.Name, bestChoice.slot);
+        const worn = InventoryGet(target, bestChoice.slot);
+        if (worn && worn.Asset.Name === bestChoice.asset.Name) {
+            if (options?.lockType) {
+                applyPadlockToItem(target, worn, options);
+            }
+            equipped.push({ item: worn, slot: bestChoice.slot });
+            recentSet.add(bestChoice.asset.Name.toLowerCase());
+            if (bestChoice.asset.Description) {
+                recentSet.add(bestChoice.asset.Description.toLowerCase());
             }
         } else {
-            failed.push(itemName);
+            const label = bestChoice.asset.Description || bestChoice.asset.Name;
+            failed.push(`${label}: BC prevented equipping on ${bestChoice.slot}`);
         }
     }
+
     if (equipped.length > 0) {
         CharacterRefresh(target);
         ChatRoomCharacterUpdate(target);
     }
+
     return { equipped, failed };
+}
+
+export function equipBatchItems(target: Character, items: string[], options?: LockItemOptions): { equipped: Item[]; failed: string[] } {
+    const requests: EquipItemRequest[] = items.map(hint => ({ hint }));
+    const res = resolveAndEquipItems(target, requests, options);
+    return {
+        equipped: res.equipped.map(e => e.item),
+        failed: res.failed,
+    };
+}
+
+/**
+ * Finds worn non-body items on `target` matching an identifier:
+ * "all", a category name ("Gags"), a BC slot name ("ItemArms"), a friendly slot name ("Arms"),
+ * an exact item Name/Description, or (fallback) a substring of Description/Name.
+ */
+function findMatchingWornItems(target: Character, identifier: string): Item[] {
+    const clean = identifier.trim().toLowerCase();
+    if (!clean) return [];
+
+    const wornItems = target.Appearance.filter(item => item.Asset && isItem(item));
+    if (clean === "all" || clean === "everything") {
+        return wornItems;
+    }
+
+    // 1. Category match
+    const catKey = (Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]).find(k => k.toLowerCase() === clean);
+    if (catKey) {
+        const cat = ITEM_CATEGORIES[catKey];
+        const slots = new Set<AssetGroupName>([...cat.primarySlots, ...cat.secondarySlots]);
+        return wornItems.filter(i => slots.has(i.Asset.Group.Name));
+    }
+
+    // 2. Exact BC slot name match (e.g. "ItemArms", "ItemMouth2")
+    const slotMatches = wornItems.filter(i => i.Asset.Group.Name.toLowerCase() === clean);
+    if (slotMatches.length > 0) return slotMatches;
+
+    // 3. Friendly slot alias match (e.g. "Mouth", "Head/Eyes")
+    const aliasSlots = FRIENDLY_SLOT_ALIASES[clean];
+    if (aliasSlots) {
+        const aliasSet = new Set<AssetGroupName>(aliasSlots);
+        const matches = wornItems.filter(i => aliasSet.has(i.Asset.Group.Name));
+        if (matches.length > 0) return matches;
+    }
+
+    // 4. Exact item Name or Description match
+    const exactMatches = wornItems.filter(i =>
+        i.Asset.Name.toLowerCase() === clean ||
+        (i.Asset.Description && i.Asset.Description.toLowerCase() === clean)
+    );
+    if (exactMatches.length > 0) return exactMatches;
+
+    // 5. Substring fallback on Description or Name
+    return wornItems.filter(i =>
+        i.Asset.Name.toLowerCase().includes(clean) ||
+        (i.Asset.Description && i.Asset.Description.toLowerCase().includes(clean))
+    );
 }
 
 export function removeBatchItems(target: Character, itemsOrCategories: string[]): { removed: Item[]; failed: string[] } {
     const removed: Item[] = [];
     const failed: string[] = [];
+
+    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { removed, failed: ["Cannot remove items from yourself while your arms/hands are bound."] };
+    }
+
+    // Collect all unique candidate items first, then run up to 2 passes so that removing an outer
+    // blocking restraint (e.g. chastity belt) unblocks an inner item (e.g. vibrating egg) in the same batch.
+    const candidates: Item[] = [];
+    const seenSlots = new Set<string>();
     for (const identifier of itemsOrCategories) {
-        const cleanLower = identifier.trim().toLowerCase();
-        const catKey = (Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]).find(k => k.toLowerCase() === cleanLower);
-        if (catKey) {
-            const cat = ITEM_CATEGORIES[catKey];
-            const allSlots = cat.primarySlots.concat(cat.secondarySlots);
-            for (const slot of allSlots) {
-                const item = removeItemFromGroup(target, slot, false);
-                if (item) removed.push(item);
-            }
+        const matches = findMatchingWornItems(target, identifier);
+        if (matches.length === 0) {
+            failed.push(`No worn item matching "${identifier}"`);
             continue;
         }
-        let matched = false;
-        for (const item of target.Appearance) {
-            if (!item.Asset) continue;
-            if (item.Asset.Name.toLowerCase() === cleanLower || (item.Asset.Description && item.Asset.Description.toLowerCase() === cleanLower)) {
-                if (!item.Property?.LockedBy) {
-                    removeItemFromGroup(target, item.Asset.Group.Name as any, false);
-                    removed.push(item);
-                    matched = true;
-                }
+        for (const item of matches) {
+            const slot = item.Asset.Group.Name;
+            if (!seenSlots.has(slot)) {
+                seenSlots.add(slot);
+                candidates.push(item);
             }
         }
-        if (!matched) failed.push(identifier);
     }
+
+    let remaining = candidates;
+    for (let pass = 0; pass < 2 && remaining.length > 0; pass++) {
+        const blockedForRetry: Item[] = [];
+        let removedInPass = 0;
+
+        for (const item of remaining) {
+            const slot = item.Asset.Group.Name as AssetGroupItemName;
+            const label = item.Asset.Description || item.Asset.Name;
+            if (item.Property?.LockedBy) {
+                const by = item.Property.LockMemberName ? ` by ${item.Property.LockMemberName}` : "";
+                failed.push(`${label} is locked (${item.Property.LockedBy}${by}) — unlock it first`);
+                continue;
+            }
+            if (InventoryGroupIsBlocked(target, slot)) {
+                if (pass === 0) {
+                    blockedForRetry.push(item);
+                } else {
+                    failed.push(`${label} (${slot}) is blocked by another restraint`);
+                }
+                continue;
+            }
+            const removedItem = removeItemFromGroup(target, slot, false);
+            if (removedItem) {
+                removed.push(removedItem);
+                removedInPass++;
+            } else {
+                failed.push(`Could not remove ${label}`);
+            }
+        }
+
+        if (removedInPass > 0 && blockedForRetry.length > 0) {
+            CharacterRefresh(target, false);
+            remaining = blockedForRetry;
+        } else {
+            for (const item of blockedForRetry) {
+                const slot = item.Asset.Group.Name;
+                const label = item.Asset.Description || item.Asset.Name;
+                failed.push(`${label} (${slot}) is blocked by another restraint`);
+            }
+            break;
+        }
+    }
+
     if (removed.length > 0) {
         CharacterRefresh(target);
         ChatRoomCharacterUpdate(target);
@@ -1066,106 +1367,210 @@ export function removeBatchItems(target: Character, itemsOrCategories: string[])
 }
 
 export function lockWornItems(target: Character, itemsOrCategories: string[], options?: LockItemOptions): { locked: Item[]; failed: string[] } {
-    const lockType = options?.lockType;
     const locked: Item[] = [];
     const failed: string[] = [];
+
+    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { locked, failed: ["Cannot lock items on yourself while your arms/hands are bound."] };
+    }
+
+    const effectiveOptions: LockItemOptions = {
+        ...options,
+        lockType: options?.lockType || "MetalPadlock",
+    };
+
+    const processedSlots = new Set<string>();
     for (const identifier of itemsOrCategories) {
-        const clean = identifier.trim().toLowerCase();
-        for (const item of target.Appearance) {
-            if (!item.Asset) continue;
-            const matchesName = item.Asset.Name.toLowerCase() === clean || (item.Asset.Description && item.Asset.Description.toLowerCase() === clean);
-            const catKey = (Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]).find(k => k.toLowerCase() === clean);
-            const matchesCategory = catKey && (ITEM_CATEGORIES[catKey].primarySlots.includes(item.Asset.Group.Name as any) || ITEM_CATEGORIES[catKey].secondarySlots.includes(item.Asset.Group.Name as any));
-            if (matchesName || matchesCategory) {
-                if (item.Asset.AllowLock && !item.Property?.LockedBy) {
-                    const lock = lockType || "MetalPadlock";
-                    InventoryLock(target, item, lock, Player.MemberNumber as any);
-                    if (lock === "TimerPadlock" && options?.timerMinutes) {
-                        item.Property = item.Property || {};
-                        item.Property.RemoveTimer = Math.round(CurrentTime + options.timerMinutes * 60000);
-                    }
-                    locked.push(item);
-                }
+        const matches = findMatchingWornItems(target, identifier);
+        if (matches.length === 0) {
+            failed.push(`No worn item matching "${identifier}"`);
+            continue;
+        }
+        for (const item of matches) {
+            const slot = item.Asset.Group.Name;
+            if (processedSlots.has(slot)) continue;
+            processedSlots.add(slot);
+
+            const label = item.Asset.Description || item.Asset.Name;
+            if (!item.Asset.AllowLock) {
+                failed.push(`${label} cannot be padlocked`);
+                continue;
+            }
+            if (item.Property?.LockedBy) {
+                failed.push(`${label} is already locked (${item.Property.LockedBy})`);
+                continue;
+            }
+            if (applyPadlockToItem(target, item, effectiveOptions)) {
+                locked.push(item);
+            } else {
+                failed.push(`Could not lock ${label}`);
             }
         }
     }
-    if (locked.length > 0) { CharacterRefresh(target); ChatRoomCharacterUpdate(target); }
+
+    if (locked.length > 0) {
+        CharacterRefresh(target);
+        ChatRoomCharacterUpdate(target);
+    }
     return { locked, failed };
 }
 
 export function unlockWornItems(target: Character, itemsOrCategories: string[]): { unlocked: Item[]; failed: string[] } {
     const unlocked: Item[] = [];
     const failed: string[] = [];
+
+    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { unlocked, failed: ["Cannot unlock items on yourself while your arms/hands are bound."] };
+    }
+
+    const processedSlots = new Set<string>();
     for (const identifier of itemsOrCategories) {
-        const clean = identifier.trim().toLowerCase();
-        for (const item of target.Appearance) {
-            if (!item.Asset) continue;
-            const matchesName = item.Asset.Name.toLowerCase() === clean || (item.Asset.Description && item.Asset.Description.toLowerCase() === clean);
-            const catKey = (Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]).find(k => k.toLowerCase() === clean);
-            const matchesCategory = catKey && (ITEM_CATEGORIES[catKey].primarySlots.includes(item.Asset.Group.Name as any) || ITEM_CATEGORIES[catKey].secondarySlots.includes(item.Asset.Group.Name as any));
-            if (matchesName || matchesCategory) {
-                if (item.Property?.LockedBy) {
-                    InventoryUnlock(target, item.Asset.Group.Name as any);
-                    unlocked.push(item);
-                }
+        const matches = findMatchingWornItems(target, identifier);
+        if (matches.length === 0) {
+            failed.push(`No locked item matching "${identifier}"`);
+            continue;
+        }
+        for (const item of matches) {
+            const slot = item.Asset.Group.Name as AssetGroupItemName;
+            if (processedSlots.has(slot)) continue;
+            processedSlots.add(slot);
+
+            const label = item.Asset.Description || item.Asset.Name;
+            if (!item.Property?.LockedBy) {
+                failed.push(`${label} is not locked`);
+                continue;
+            }
+            InventoryUnlock(target, slot);
+            const updated = InventoryGet(target, slot);
+            if (!updated?.Property?.LockedBy) {
+                unlocked.push(item);
+            } else {
+                failed.push(`Could not unlock ${label} (${updated.Property.LockedBy})`);
             }
         }
     }
-    if (unlocked.length > 0) { CharacterRefresh(target); ChatRoomCharacterUpdate(target); }
-    return { unlocked, failed };
-}
 
-export function setCharacterPose(target: Character, pose: AllowedPoseName): { success: boolean; poseName: string } {
-    if (typeof CharacterSetActivePose === "function") {
-        CharacterSetActivePose(target, pose as any);
+    if (unlocked.length > 0) {
         CharacterRefresh(target);
         ChatRoomCharacterUpdate(target);
     }
+    return { unlocked, failed };
+}
+
+export function setCharacterPose(target: Character, pose: AllowedPoseName): { success: boolean; poseName: string; reason?: string } {
+    if (typeof CharacterSetActivePose !== "function") {
+        return { success: false, poseName: pose, reason: "Pose API unavailable" };
+    }
+
+    let bcPose: AssetPoseName | null = null;
+    switch (pose) {
+        case "Stand":
+            bcPose = null;
+            break;
+        case "Hogtie":
+            bcPose = "Hogtied" as AssetPoseName;
+            break;
+        case "Spread":
+            bcPose = (typeof target.IsKneeling === "function" && target.IsKneeling())
+                ? ("KneelingSpread" as AssetPoseName)
+                : ("LegsOpen" as AssetPoseName);
+            break;
+        default:
+            bcPose = pose as AssetPoseName;
+            break;
+    }
+
+    // Check if target can change to this pose (e.g. not suspended/mounted/forced)
+    if (bcPose !== null && typeof PoseAvailable === "function" && !PoseAvailable(target, "BodyLower", bcPose) && !PoseAvailable(target, "BodyFull", bcPose)) {
+        return { success: false, poseName: pose, reason: `Restraints prevent changing pose to ${pose}` };
+    }
+
+    CharacterSetActivePose(target, bcPose);
+    CharacterRefresh(target);
+    ChatRoomCharacterUpdate(target);
     return { success: true, poseName: pose };
 }
 
 export function stripCharacter(target: Character, layer: "underwear" | "naked"): { stripped: boolean; description: string } {
     if (layer === "naked") {
-        CharacterNaked(target);
-    } else {
-        CharacterUnderwear(target, target.Appearance as any);
+        if (isCharacterNakedAdv(target)) {
+            return { stripped: false, description: "completely naked" };
+        }
+        stripNakedCharacterAdv(target, false);
+        CharacterRefresh(target);
+        ChatRoomCharacterUpdate(target);
+        return { stripped: true, description: "completely naked" };
     }
+
+    // Strip down to underwear (keep Bra and Panties)
+    const keepCosplay = (target.IsPlayer() || target.IsOnline()) && target.OnlineSharedSettings?.BlockBodyCosplay;
+    const beforeCount = target.Appearance.length;
+    target.Appearance = target.Appearance.filter(item => {
+        if (!item.Asset) return true;
+        if (keepCosplay && isCosplay(item)) return true;
+        if (item.Asset.Group.Name === "Bra" || item.Asset.Group.Name === "Panties") return true;
+        if (isClothe(item)) return false;
+        return true;
+    });
+
+    if (target.Appearance.length === beforeCount) {
+        return { stripped: false, description: "down to their underwear or naked" };
+    }
+
+    CharacterLoadCanvas(target);
     CharacterRefresh(target);
     ChatRoomCharacterUpdate(target);
-    return { stripped: true, description: layer === "naked" ? "completely naked" : "to their underwear" };
+    return { stripped: true, description: "to their underwear" };
 }
+
+const VIBRATOR_MODE_BY_INTENSITY: Record<number, VibratorMode> = {
+    [-1]: "Off",
+    0: "Low",
+    1: "Medium",
+    2: "High",
+    3: "Maximum",
+};
 
 export function changeVibrators(target: Character, direction: "up" | "down" | "max" | "off"): Item[] {
     const changed: Item[] = [];
     if (!target.Appearance) return changed;
+
     for (const item of target.Appearance) {
-        const isVibrator = item.Asset.Effect?.includes("Vibrating") || (item.Property && typeof (item.Property as any).Intensity === "number");
-        if (isVibrator) {
-            if (!item.Property) item.Property = {};
-            if (typeof (item.Property as any).Intensity !== "number") {
-                (item.Property as any).Intensity = -1;
+        if (!isVibratorItem(item)) continue;
+        if (!item.Property) item.Property = {};
+        const prop = item.Property as any;
+        if (typeof prop.Intensity !== "number") {
+            prop.Intensity = -1;
+        }
+        const current = prop.Intensity as number;
+        let next = current;
+        if (direction === "off") next = -1;
+        else if (direction === "max") next = 3;
+        else if (direction === "up" && current < 3) next = current === -1 ? 0 : current + 1;
+        else if (direction === "down" && current > -1) next = current - 1;
+
+        if (next !== current) {
+            prop.Intensity = next;
+            if (VIBRATOR_MODE_BY_INTENSITY[next]) {
+                prop.Mode = VIBRATOR_MODE_BY_INTENSITY[next];
             }
-            let current = (item.Property as any).Intensity as number;
-            let changedThis = false;
-            if (direction === "off" && current !== -1) { (item.Property as any).Intensity = -1; changedThis = true; }
-            else if (direction === "max" && current !== 3) { (item.Property as any).Intensity = 3; changedThis = true; }
-            else if (direction === "up" && current < 3) { (item.Property as any).Intensity = current === -1 ? 0 : current + 1; changedThis = true; }
-            else if (direction === "down" && current > -1) { (item.Property as any).Intensity = current - 1; changedThis = true; }
-            if (changedThis) {
-                if ((item.Property as any).Intensity === -1) {
-                    if (item.Property.Effect) {
-                        const idx = item.Property.Effect.indexOf("Vibrating");
-                        if (idx > -1) item.Property.Effect.splice(idx, 1);
-                    }
-                } else {
-                    if (!item.Property.Effect) item.Property.Effect = [];
-                    if (!item.Property.Effect.includes("Vibrating")) item.Property.Effect.push("Vibrating");
+            if (next === -1) {
+                if (Array.isArray(prop.Effect)) {
+                    const idx = prop.Effect.indexOf("Vibrating");
+                    if (idx > -1) prop.Effect.splice(idx, 1);
                 }
-                changed.push(item);
+            } else {
+                if (!Array.isArray(prop.Effect)) prop.Effect = [];
+                if (!prop.Effect.includes("Vibrating")) prop.Effect.push("Vibrating");
             }
+            changed.push(item);
         }
     }
-    if (changed.length > 0) { CharacterRefresh(target); ChatRoomCharacterUpdate(target); }
+
+    if (changed.length > 0) {
+        CharacterRefresh(target);
+        ChatRoomCharacterUpdate(target);
+    }
     return changed;
 }
 
@@ -1190,12 +1595,15 @@ const MAIN_ACTIONS: Record<string, MainActionDefinition> = {
     spank: { name: "Spank", bcActivity: "Spank", defaultGroup: "ItemButt", description: "", pastTense: "spanked" },
 };
 
-export function performCharacterAction(target: Character, actionName: string): { success: boolean; description: string; activityRan: boolean } {
+export function performCharacterAction(target: Character, actionName: string): { success: boolean; description: string; activityRan: boolean; reason?: string } {
     const key = actionName.toLowerCase().replace(/[\s_-]/g, "");
     const actionDef = MAIN_ACTIONS[key];
-    if (!actionDef) return { success: false, description: `*Action "${actionName}" not recognized.*`, activityRan: false };
-    
+    if (!actionDef) {
+        return { success: false, description: `*Action "${actionName}" not recognized.*`, activityRan: false, reason: "Unknown action" };
+    }
+
     let activityRan = false;
+    let reason: string | undefined;
     if (typeof ActivityRun === "function" && typeof ActivityFemale3DCG !== "undefined") {
         const act = ActivityFemale3DCG.find((a: any) => a.Name === actionDef.bcActivity);
         if (act) {
@@ -1208,14 +1616,20 @@ export function performCharacterAction(target: Character, actionName: string): {
                 try {
                     ActivityRun(Player, target, targetGroup as any, { Activity: act, Group: targetGroup.Name as any }, true);
                     activityRan = true;
-                } catch (err) {}
+                } catch (err: any) {
+                    reason = err?.message || String(err);
+                    console.warn("AIChar: ActivityRun failed:", err);
+                }
             }
         }
     }
-    const targetName = (target.Name || "the target");
-    const actorName = (Player.Name || "Aze");
-    if (!activityRan) {
-        return { success: true, description: `*${actorName} ${actionDef.pastTense} ${targetName}.*`, activityRan: false };
-    }
-    return { success: true, description: `*${actorName} ${actionDef.pastTense} ${targetName}.*`, activityRan: true };
+
+    const targetName = target.Nickname || target.Name || "the target";
+    const actorName = Player.Nickname || Player.Name || "Player";
+    return {
+        success: true,
+        description: `*${actorName} ${actionDef.pastTense} ${targetName}.*`,
+        activityRan,
+        reason,
+    };
 }
