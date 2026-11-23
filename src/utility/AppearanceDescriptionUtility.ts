@@ -4,7 +4,7 @@
  * to feed the AI so it doesn't contradict the room's actual state and roleplays mechanics accurately.
  */
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
-import { isShockItem, isVibratorItem } from "@/utility/ItemUtility";
+import { ITEM_CATEGORIES, ItemCategoryName, isShockItem, isVibratorItem } from "@/utility/ItemUtility";
 import { getNameOrNickname, isBodyPart, isItem, isCharacterNakedAdv } from "@/utility/utility";
 
 // Structural clothing groups that matter for physical description.
@@ -375,6 +375,22 @@ export function describeCharacterAppearance(C: Character, awareOfItems: boolean,
         lines.push("Worn Items:");
         for (const itemLine of itemLines) {
             lines.push(`  - ${itemLine}`);
+        }
+    }
+
+    if (awareOfItems) {
+        const openCategories: string[] = [];
+        for (const catName of Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]) {
+            if (catName === "Handheld") continue;
+            const cat = ITEM_CATEGORIES[catName];
+            const slots = [...cat.primarySlots, ...cat.secondarySlots];
+            const hasFree = slots.some(slot => !InventoryGet(C, slot) && !InventoryGroupIsBlocked(C, slot));
+            if (hasFree) {
+                openCategories.push(catName);
+            }
+        }
+        if (openCategories.length > 0) {
+            lines.push(`Open restraint slots: ${openCategories.join(", ")}`);
         }
     }
 

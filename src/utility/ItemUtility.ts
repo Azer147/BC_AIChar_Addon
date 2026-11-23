@@ -1789,9 +1789,6 @@ export function loadPlayerWardrobeOutfit(outfitName: string): { success: boolean
     if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
         return { success: false, reason: "Cannot change outfits while your arms/hands are bound." };
     }
-    if (typeof WardrobeFastLoad !== "function") {
-        return { success: false, reason: "BC Wardrobe API unavailable." };
-    }
     const slots = getNamedPlayerWardrobeSlots();
     const clean = outfitName.trim().toLowerCase();
     const match =
@@ -1801,7 +1798,65 @@ export function loadPlayerWardrobeOutfit(outfitName: string): { success: boolean
         return { success: false, reason: `No saved BC Wardrobe slot matching "${outfitName}".` };
     }
 
-    WardrobeFastLoad(Player, match.index, true);
+    const slotBundle = Player.Wardrobe?.[match.index];
+    if (!Array.isArray(slotBundle) || slotBundle.length === 0) {
+        return { success: false, reason: `Wardrobe slot "${match.name}" is empty.` };
+    }
+
+    // BC's WardrobeFastLoad reads from global WardrobeCharacter[W], which is unpopulated until
+    // WardrobeLoadCharacters() has run in the current session. Initialize it if missing.
+    if (typeof WardrobeLoadCharacters === "function" && (typeof WardrobeCharacter === "undefined" || !Array.isArray(WardrobeCharacter) || !WardrobeCharacter[match.index])) {
+        try {
+            WardrobeLoadCharacters(true);
+        } catch (err) {
+            console.warn("AIChar: WardrobeLoadCharacters failed:", err);
+        }
+    }
+
+    let loadedViaFastLoad = false;
+    if (typeof WardrobeFastLoad === "function" && typeof WardrobeCharacter !== "undefined" && Array.isArray(WardrobeCharacter) && WardrobeCharacter[match.index]) {
+        WardrobeFastLoad(Player, match.index, true);
+        loadedViaFastLoad = true;
+    }
+
+    // Fallback: apply clothing items directly from Player.Wardrobe[match.index] via ServerAppearanceLoadFromBundle,
+    // preserving Player's current body parts and any worn/locked restraints.
+    if (!loadedViaFastLoad && typeof ServerAppearanceLoadFromBundle === "function" && typeof ServerAppearanceBundle === "function") {
+        const clothingGroups = new Set<string>(
+            (typeof AssetGroup !== "undefined" ? AssetGroup : [])
+                .filter(g => g.Clothing)
+                .map(g => g.Name)
+        );
+        const keepCosplay = Player.OnlineSharedSettings?.BlockBodyCosplay;
+
+        const preserved = Player.Appearance.filter(item => {
+            if (!item.Asset) return true;
+            if (keepCosplay && isCosplay(item)) return true;
+            if (!isClothe(item)) return true;
+            // Keep clothing in slots blocked by a restraint or locked
+            const grp = item.Asset.Group.Name as AssetGroupItemName;
+            if (item.Property?.LockedBy || InventoryGroupIsBlocked(Player, grp)) return true;
+            return false;
+        });
+
+        const preservedGroups = new Set(preserved.map(i => i.Asset?.Group.Name).filter(Boolean));
+        const newClothesBundle = slotBundle.filter(b =>
+            clothingGroups.has(b.Group) &&
+            !preservedGroups.has(b.Group as AssetGroupName) &&
+            !InventoryGroupIsBlocked(Player, b.Group as AssetGroupItemName)
+        );
+
+        const mergedBundle: AppearanceBundle = [
+            ...ServerAppearanceBundle(preserved),
+            ...newClothesBundle,
+        ];
+        ServerAppearanceLoadFromBundle(Player, Player.AssetFamily, mergedBundle, Player.MemberNumber);
+    }
+
+    if (typeof CharacterLoadCanvas === "function") CharacterLoadCanvas(Player);
+    CharacterRefresh(Player);
+    ChatRoomCharacterUpdate(Player);
+
     if (Player.MemberNumber !== undefined) {
         savedStrippedClothes.delete(Player.MemberNumber);
     }

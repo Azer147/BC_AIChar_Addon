@@ -51,10 +51,14 @@ const ACTION_EVENT_DEBOUNCE_MS = 3500;
 const CONVERSATION_GRACE_MS = 60_000;
 const IDLE_CHECK_INTERVAL_MS = 10_000;
 const MAX_CONSECUTIVE_IDLE_TURNS = 2;
+const FOLLOW_UP_DELAY_MS = 6000;
+const MAX_CONSECUTIVE_FOLLOWUPS = 10;
 
 // Sentinel the AI can reply with to indicate it deliberately chose not to respond to a forwarded
 // message that wasn't directed at it - distinct from a real empty/failed API response.
 const NO_REPLY_TOKEN = "[[NO_REPLY]]";
+// Sentinel the AI can append to schedule an automatic follow-up turn a few seconds later.
+const CONTINUE_TOKEN = "[[CONTINUE]]";
 
 // Tool names
 const EQUIP_ITEMS_TOOL_NAME = "equip_items";
@@ -118,6 +122,10 @@ export interface DebugStatusSnapshot {
     idleIntervalSeconds: number;
     consecutiveIdleTurns: number;
     maxConsecutiveIdleTurns: number;
+    followUpEnabled: boolean;
+    hasPendingFollowUp: boolean;
+    consecutiveFollowUps: number;
+    maxConsecutiveFollowUps: number;
     lastLatencyMs?: number;
     totalPromptTokens: number;
     totalCachedTokens: number;
@@ -143,11 +151,13 @@ export class AiCharacterModule extends ModuleBase {
     private recentEquippedItems: string[] = [];
     private pendingInputs: PendingTriggerInput[] = [];
     private debounceTimer?: ReturnType<typeof setTimeout>;
+    private followUpTimer?: ReturnType<typeof setTimeout>;
     private idleTimer?: ReturnType<typeof setInterval>;
     private lastRoomActivityTime: number = Date.now();
     private lastAiReplyTime: number = 0;
     private lastActiveSpeaker?: number;
     private consecutiveIdleTurns: number = 0;
+    private consecutiveFollowUps: number = 0;
     private currentRoomKey?: string;
     private lastActiveCharacterId?: string;
     private sceneSummary: string = "";
@@ -202,6 +212,7 @@ export class AiCharacterModule extends ModuleBase {
             clearTimeout(this.debounceTimer);
             this.debounceTimer = undefined;
         }
+        this.cancelFollowUp(true);
         this.pendingInputs = [];
         this.conversationHistory = [];
         this.sceneSummary = "";
@@ -210,6 +221,48 @@ export class AiCharacterModule extends ModuleBase {
         this.lastRoomActivityTime = Date.now();
         this.lastRoomSnapshot = roomKey ? captureRoomItemSnapshot(ChatRoomCharacter) : undefined;
         clearSavedStrippedClothes();
+    }
+
+    private cancelFollowUp(resetCounter: boolean = true): void {
+        if (this.followUpTimer) {
+            clearTimeout(this.followUpTimer);
+            this.followUpTimer = undefined;
+        }
+        if (resetCounter) {
+            this.consecutiveFollowUps = 0;
+        }
+    }
+
+    private scheduleFollowUp(senderMemberNumber?: number, whisperTarget?: number): void {
+        if (this.settings.followUpEnabled === false) return;
+        if (!this.settings.enable || !ServerPlayerIsInChatRoom()) return;
+        if (this.consecutiveFollowUps >= MAX_CONSECUTIVE_FOLLOWUPS) return;
+
+        this.cancelFollowUp(false);
+        this.followUpTimer = setTimeout(() => {
+            this.followUpTimer = undefined;
+            if (!this.settings.enable || this.settings.followUpEnabled === false || !ServerPlayerIsInChatRoom()) return;
+            if (this.isGenerating || this.pendingInputs.length > 0 || this.followUpTimer) return;
+            if (this.consecutiveFollowUps >= MAX_CONSECUTIVE_FOLLOWUPS) return;
+
+            this.consecutiveFollowUps++;
+            const isFinal = this.consecutiveFollowUps >= MAX_CONSECUTIVE_FOLLOWUPS;
+            this.logTriggerEvent(`Triggered Follow-up turn (${this.consecutiveFollowUps}/${MAX_CONSECUTIVE_FOLLOWUPS})`);
+            this.generateReply(
+                `[Follow-up beat ${this.consecutiveFollowUps}/${MAX_CONSECUTIVE_FOLLOWUPS}${isFinal ? " (final automatic beat — wrap up and let your partner reply)" : ""}: Continue your ongoing continuous action or restraint layering based on the updated [CURRENT ROOM STATE], or stop if the scene has reached a natural pause.]`,
+                senderMemberNumber,
+                whisperTarget,
+                false,
+                true
+            );
+        }, FOLLOW_UP_DELAY_MS);
+    }
+
+    private stripContinueToken(text: string): { cleaned: string; wantsContinue: boolean } {
+        const regex = /\[\[\s*CONTINUE\s*\]\]/gi;
+        const wantsContinue = regex.test(text);
+        const cleaned = text.replace(regex, "").trim();
+        return { cleaned, wantsContinue };
     }
 
     private isMessageTargetingPlayer(data: ServerChatRoomMessage): boolean {
@@ -407,6 +460,8 @@ export class AiCharacterModule extends ModuleBase {
     }
 
     private enqueueInput(input: PendingTriggerInput): void {
+        // Human message/activity cancels any pending autonomous follow-up so we don't double-reply.
+        this.cancelFollowUp(true);
         // Avoid duplicating identical generic physical-event placeholders in the same burst
         if (input.isPhysicalEvent && this.pendingInputs.some(p => p.isPhysicalEvent && p.text === input.text)) {
             this.scheduleFlush(ACTION_EVENT_DEBOUNCE_MS);
@@ -448,7 +503,7 @@ export class AiCharacterModule extends ModuleBase {
         if (!ServerPlayerIsInChatRoom()) return;
         this.checkRoomChange();
 
-        if (this.isGenerating || this.pendingInputs.length > 0) return;
+        if (this.isGenerating || this.pendingInputs.length > 0 || this.followUpTimer) return;
         if (this.consecutiveIdleTurns >= MAX_CONSECUTIVE_IDLE_TURNS) return;
         if (this.getActionableTargets(false).length === 0) return;
 
@@ -470,7 +525,8 @@ export class AiCharacterModule extends ModuleBase {
         incomingMessage: string,
         senderMemberNumber?: number,
         whisperTarget?: number,
-        isIdleTick: boolean = false
+        isIdleTick: boolean = false,
+        isFollowUpTurn: boolean = false
     ): Promise<void> {
         if (this.isGenerating) return;
         if (this.lastActiveCharacterId !== undefined && this.lastActiveCharacterId !== this.settings.activeCharacterId) {
@@ -545,6 +601,7 @@ export class AiCharacterModule extends ModuleBase {
             const actionLogLines: string[] = [];
             let finalChat: string | undefined;
             let fallbackContent: string | undefined;
+            let toolRequestedFollowUp = false;
 
             for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 const allowToolsThisRound = round < MAX_TOOL_ROUNDS;
@@ -578,22 +635,26 @@ export class AiCharacterModule extends ModuleBase {
                 // Execute all tool calls emitted in this round
                 const toolResultMessages: OpenRouterChatMessage[] = [];
                 for (const call of roundToolCalls) {
+                    if (call.arguments?.follow_up === true) {
+                        toolRequestedFollowUp = true;
+                    }
                     const execResult = this.executeAiAction(call);
                     const outcomes = execResult.outcomes;
-                    const combinedOutcome = outcomes.length > 0 ? outcomes.join("\n") : "Action completed.";
+                    const roomText = outcomes.length > 0 ? outcomes.join("\n") : "Action completed.";
+                    const toolText = execResult.toolNote ? `${roomText}\n${execResult.toolNote}` : roomText;
 
                     logEntry.toolCalls.push({
                         name: call.name,
                         arguments: call.arguments,
-                        outcome: combinedOutcome,
+                        outcome: toolText,
                     });
-                    actionLogLines.push(`[${call.name}] ${JSON.stringify(call.arguments)} => ${combinedOutcome}`);
+                    actionLogLines.push(`[${call.name}] ${JSON.stringify(call.arguments)} => ${toolText}`);
 
                     toolResultMessages.push({
                         role: "tool",
                         tool_call_id: call.id,
                         name: call.name,
-                        content: combinedOutcome,
+                        content: toolText,
                     });
 
                     if (execResult.broadcastToRoom) {
@@ -624,12 +685,19 @@ export class AiCharacterModule extends ModuleBase {
                 this.lastActionLog = actionLogLines.join("\n");
             }
 
+            let wantsContinue = toolRequestedFollowUp;
+            if (finalChat) {
+                const parsed = this.stripContinueToken(finalChat);
+                finalChat = parsed.cleaned;
+                if (parsed.wantsContinue) wantsContinue = true;
+            }
+
             if (finalChat && finalChat.toUpperCase() !== NO_REPLY_TOKEN) {
                 logEntry.aiResponse = finalChat;
                 this.conversationHistory.push({ role: "assistant", content: finalChat });
                 sendCharacterChat(finalChat, whisperTarget);
                 this.lastAiReplyTime = Date.now();
-                if (!isIdleTick && senderMemberNumber !== undefined) {
+                if (!isIdleTick && !isFollowUpTurn && senderMemberNumber !== undefined) {
                     this.lastActiveSpeaker = senderMemberNumber;
                 }
             }
@@ -637,6 +705,18 @@ export class AiCharacterModule extends ModuleBase {
 
             // Snapshot post-turn state so the AI's own actions aren't reported back as external diffs next turn.
             this.lastRoomSnapshot = captureRoomItemSnapshot(ChatRoomCharacter);
+
+            if (
+                wantsContinue &&
+                this.settings.followUpEnabled !== false &&
+                finalChat?.toUpperCase() !== NO_REPLY_TOKEN &&
+                this.pendingInputs.length === 0 &&
+                this.consecutiveFollowUps < MAX_CONSECUTIVE_FOLLOWUPS
+            ) {
+                this.scheduleFollowUp(senderMemberNumber, whisperTarget);
+            } else if (!wantsContinue && isFollowUpTurn) {
+                this.consecutiveFollowUps = 0;
+            }
         } catch (err: any) {
             logEntry.error = err?.message || String(err);
             console.error("AIChar: Error during generateReply:", err);
@@ -762,6 +842,10 @@ export class AiCharacterModule extends ModuleBase {
                                 type: "string",
                                 description: "For PasswordPadlock: clue or riddle displayed to the target.",
                             },
+                            follow_up: {
+                                type: "boolean",
+                                description: "Optional: set true ONLY if you plan to continue adding more restraint layers or testing on a follow-up turn ~6s later without waiting for the user.",
+                            },
                         },
                         required: ["target", "items"],
                     },
@@ -769,10 +853,10 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
-        // 2. manage_items (unified batch remove / lock / unlock, dynamically gated by allowedActions)
+        // 2. manage_items (unified batch lock / unlock / remove / unlock_and_remove, dynamically gated by allowedActions)
         const allowedManageActions: string[] = [];
         if (this.settings.allowedActions.restrain) allowedManageActions.push("lock");
-        if (this.settings.allowedActions.removeItem) allowedManageActions.push("unlock", "remove");
+        if (this.settings.allowedActions.removeItem) allowedManageActions.push("unlock", "remove", "unlock_and_remove");
 
         if (allowedManageActions.length > 0) {
             tools.push({
@@ -780,7 +864,8 @@ export class AiCharacterModule extends ModuleBase {
                 function: {
                     name: MANAGE_ITEMS_TOOL_NAME,
                     description:
-                        "Manipulate one or more currently worn items on a character (or yourself) in a single call: lock, unlock, or remove them. " +
+                        "Manipulate one or more currently worn items on a character (or yourself) in a single call. " +
+                        "IMPORTANT: 'unlock' ONLY opens the padlock (the restraint STAYS WORN); use 'remove' to take off unlocked items, or 'unlock_and_remove' to unlock padlocks AND take the items off in one call. " +
                         "Target items by exact item name from [CURRENT ROOM STATE], BC slot name (e.g. 'ItemArms', 'ItemMouth'), category name (e.g. 'Gags', 'Arms'), or 'all'.",
                     parameters: {
                         type: "object",
@@ -789,7 +874,7 @@ export class AiCharacterModule extends ModuleBase {
                             action: {
                                 type: "string",
                                 enum: allowedManageActions,
-                                description: "'lock' snaps padlocks onto worn items; 'unlock' removes padlocks without removing items; 'remove' takes off unlocked worn items.",
+                                description: "'lock' snaps padlocks onto worn items; 'unlock' ONLY removes padlocks (items remain worn); 'remove' takes off unlocked worn items; 'unlock_and_remove' unlocks padlocks and removes the items completely.",
                             },
                             items: {
                                 type: "array",
@@ -986,6 +1071,10 @@ export class AiCharacterModule extends ModuleBase {
                                 enum: ["Head", "Neck", "Arms", "Torso", "Breasts", "Butt", "Vulva", "Legs", "Feet"],
                                 description: "Optional target body zone for the activity.",
                             },
+                            follow_up: {
+                                type: "boolean",
+                                description: "Optional: set true ONLY for continuous multi-beat actions (e.g. ongoing intimate/sexual stimulation building arousal, or counted discipline) to trigger an automatic follow-up turn ~6s later.",
+                            },
                         },
                         required: ["target", "action"],
                     },
@@ -1036,8 +1125,8 @@ export class AiCharacterModule extends ModuleBase {
         }
     }
 
-    // Executes one tool call and returns structured outcomes + whether to broadcast via sendAction.
-    private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; broadcastToRoom: boolean } {
+    // Executes one tool call and returns structured outcomes + optional LLM-only status note + whether to broadcast via sendAction.
+    private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; toolNote?: string; broadcastToRoom: boolean } {
         if (call.name === SET_EXPRESSION_TOOL_NAME) {
             const mood = typeof call.arguments?.mood === "string" ? (call.arguments.mood as FacialMoodName) : undefined;
             const rawBlush = typeof call.arguments?.blush === "string" ? call.arguments.blush : undefined;
@@ -1165,14 +1254,40 @@ export class AiCharacterModule extends ModuleBase {
                 }
                 const res = unlockWornItems(target, identifiers);
                 const outcomes = res.unlocked.map(i =>
-                    `*${actorName} unlocked ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] on ${targetName}.*`
+                    `*${actorName} unlocked the padlock on ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] on ${targetName}.*`
                 );
                 for (const fail of res.failed) {
                     outcomes.push(`(Failed to unlock: ${fail})`);
                 }
+                const toolNote = res.unlocked.length > 0
+                    ? "[Status: Padlock removed ONLY — the restraint(s) are STILL WORN on the target. Call manage_items with action='remove' if you want to take them off.]"
+                    : undefined;
                 return {
                     outcomes: outcomes.length > 0 ? outcomes : ["No items could be unlocked."],
+                    toolNote,
                     broadcastToRoom: res.unlocked.length > 0,
+                };
+            }
+
+            if (action === "unlock_and_remove") {
+                if (!this.settings.allowedActions.removeItem) {
+                    return { outcomes: ["Unlocking/removing items is disabled in addon settings."], broadcastToRoom: false };
+                }
+                const unlockRes = unlockWornItems(target, identifiers);
+                const removeRes = removeBatchItems(target, identifiers);
+                const outcomes: string[] = [];
+                for (const i of unlockRes.unlocked) {
+                    outcomes.push(`*${actorName} unlocked the padlock on ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] on ${targetName}.*`);
+                }
+                for (const i of removeRes.removed) {
+                    outcomes.push(`*${actorName} removed ${i.Asset.Description || i.Asset.Name} [${i.Asset.Group.Name}] from ${targetName}.*`);
+                }
+                for (const fail of removeRes.failed) {
+                    outcomes.push(`(Failed to remove: ${fail})`);
+                }
+                return {
+                    outcomes: outcomes.length > 0 ? outcomes : ["No matching items could be unlocked or removed."],
+                    broadcastToRoom: unlockRes.unlocked.length > 0 || removeRes.removed.length > 0,
                 };
             }
 
@@ -1314,7 +1429,7 @@ export class AiCharacterModule extends ModuleBase {
                 "- Mechanical actions (equipping, locking, unlocking, removing items, posing, stripping, shocking, adjusting vibrators, physical activities) MUST be performed via the provided JSON tools — describing them in text does nothing in BC.",
                 "- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may call multiple tools or batch multiple items in one turn. After BC executes them, you will receive the exact results and then write your in-character reply matching what actually succeeded or failed.",
                 "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.",
-                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Locked items must be unlocked before removal. Leave `locked: false` by default unless you intentionally want to lock items.",
+                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Remember: `unlock` ONLY removes the padlock (the item stays on); use `remove` (for unlocked items) or `unlock_and_remove` (for locked items) to actually take an item off. Leave `locked: false` by default unless you intentionally want to lock items.",
                 "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.",
                 allowSelfTarget
                     ? "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, and use `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)."
@@ -1322,6 +1437,9 @@ export class AiCharacterModule extends ModuleBase {
             ];
             if (allowSelfTarget) {
                 toolLines.push("- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate.");
+            }
+            if (this.settings.followUpEnabled !== false) {
+                toolLines.push(`- Continuous follow-up turns: By default, wait for the other player to reply after each turn. ONLY when the scene genuinely calls for immediate continuous pacing without waiting (such as continuous intimate/sexual stimulation building toward climax, multi-turn restraint layering across \`Open restraint slots\`, or rapid counted discipline), pass \`follow_up: true\` or end your reply with \`${CONTINUE_TOKEN}\` to take another beat ~6s later (automatically capped at ${MAX_CONSECUTIVE_FOLLOWUPS} beats).`);
             }
             parts.push(toolLines.join("\n"));
         }
@@ -1382,6 +1500,10 @@ export class AiCharacterModule extends ModuleBase {
             idleIntervalSeconds,
             consecutiveIdleTurns: this.consecutiveIdleTurns,
             maxConsecutiveIdleTurns: MAX_CONSECUTIVE_IDLE_TURNS,
+            followUpEnabled: this.settings.followUpEnabled !== false,
+            hasPendingFollowUp: !!this.followUpTimer,
+            consecutiveFollowUps: this.consecutiveFollowUps,
+            maxConsecutiveFollowUps: MAX_CONSECUTIVE_FOLLOWUPS,
             lastLatencyMs: this.lastLatencyMs,
             totalPromptTokens: this.totalPromptTokens,
             totalCachedTokens: this.totalCachedTokens,
@@ -1403,6 +1525,7 @@ export class AiCharacterModule extends ModuleBase {
         this.logTriggerEvent(`Debug simulated message from ${senderName}`);
         this.lastRoomActivityTime = Date.now();
         this.consecutiveIdleTurns = 0;
+        this.cancelFollowUp(true);
         this.generateReply(`${senderName}: ${trimmed}`, other?.MemberNumber, undefined, false);
     }
 
@@ -1501,6 +1624,7 @@ export class AiCharacterModule extends ModuleBase {
         this.lastRoomSnapshot = undefined;
         this.recentEquippedItems = [];
         this.pendingInputs = [];
+        this.cancelFollowUp(true);
         this.consecutiveIdleTurns = 0;
         this.lastActiveSpeaker = undefined;
         this.lastLatencyMs = undefined;
@@ -1582,6 +1706,7 @@ export class AiCharacterModule extends ModuleBase {
             clearTimeout(this.debounceTimer);
             this.debounceTimer = undefined;
         }
+        this.cancelFollowUp(true);
         if (this.idleTimer) {
             clearInterval(this.idleTimer);
             this.idleTimer = undefined;

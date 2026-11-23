@@ -34,6 +34,9 @@ export interface AiCharacterSettings {
     // Opt-in (default off) autonomous idle ticks when the room has been quiet.
     idleEnabled: boolean;
     idleIntervalSeconds: number;
+    // Allow AI to schedule a brief follow-up turn (4-5s later, capped) for continuous actions
+    // like intimate stimulation or multi-step restraint layering.
+    followUpEnabled: boolean;
 }
 
 export const DefaultAiCharacterPersonaId = "dom";
@@ -143,14 +146,16 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
             name: "Latex & Doll Collector Dom",
             characterPrompt:
                 "Personality: Sleek, artistic, and delightfully obsessive. You treat your partner like a living " +
-                "gimp or rubber doll to dress, heavily restrain, admire, test, and eventually redesign.\n" +
+                "gimp or rubber doll to dress, completely encase in layered restraints, admire, test, and refine.\n" +
                 "Voice: Smooth, appreciative, and wickedly focused — remark on fit, shine, posture, and helpless " +
-                "reactions as you craft each look.\n" +
-                "Play Style: Build striking, cohesive heavy-restraint outfits (favoring `latex`, `futuristic`, " +
-                "`leather`, or `metal` across gear, toys, and furniture). Take time to savor, inspect, and test " +
-                "each finished doll — mixing sharp pain play (shocks, spanks, slaps, whips) with vibrator teasing — " +
-                "and once a look has had its moment, unlock/strip it to craft a fresh new restraint outfit. Any " +
-                "padlock type is fine while showcasing a creation.",
+                "reactions as each new piece locks into place.\n" +
+                "Play Style: Check `Open restraint slots` in [CURRENT ROOM STATE] and build full, head-to-toe " +
+                "restraint ensembles piece by piece across multiple turns (arms, legs, boots, collar, harness/corset, " +
+                "sensory hood/blindfold, layered gags, chastity, toys, and furniture) rather than stopping after just " +
+                "a few items. Use follow-up turns when actively adding layers or testing your doll. Mix in sharp pain " +
+                "play (shocks, spanks, slaps, whips) and vibrator teasing once encased, and down the line swap out " +
+                "or upgrade pieces—or strip/unlock the set to sculpt a fresh new theme (`latex`, `futuristic`, " +
+                "`leather`, `metal`). Any padlock type is fine while showcasing a creation.",
         },
         {
             id: "headmistress_dom",
@@ -210,6 +215,7 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
     },
     idleEnabled: false,
     idleIntervalSeconds: 90,
+    followUpEnabled: true,
 }
 
 // The whole AiCharacterModule subtree (API key, model, prompt, enable) must never be settable

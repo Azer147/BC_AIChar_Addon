@@ -36,7 +36,8 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         ALLOW_SELF_TARGET_LABEL: "AI can target itself (self-pose, self-strip, self-equip)",
         ALLOW_WARDROBE_LABEL: "AI can switch its own outfit using named BC Wardrobe slots",
         ALLOW_DRESS_OUTFIT_LABEL: "[EXPERIMENTAL] AI can dress characters in styled outfits",
-        IDLE_TITLE: "Idle / Autonomous Behavior",
+        IDLE_TITLE: "Pacing: Follow-Up & Idle Behavior",
+        FOLLOW_UP_ENABLED_LABEL: "Allow automatic follow-up turns for continuous actions (intimate acts, multi-step bondage)",
         IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
         IDLE_INTERVAL_LABEL: "Idle interval (seconds)",
         IDLE_INTERVAL_DESC: "How long the room must stay quiet before the AI may take initiative (30-600s, capped at 2 consecutive idle turns).",
@@ -274,6 +275,16 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
     }
 
     private buildIdleCard(): HTMLElement {
+        const FIELD_FOLLOW_UP: GuiFormField = {
+            html_id: "aichar-ai-follow-up-enabled",
+            label: this.STRINGS.FOLLOW_UP_ENABLED_LABEL,
+            type: "checkbox",
+            default_value: this.settings.followUpEnabled !== false,
+            onChange: (value: boolean) => {
+                this.settings.followUpEnabled = value;
+                this.shouldSaveSetting = true;
+            }
+        };
         const FIELD_IDLE_ENABLED: GuiFormField = {
             html_id: "aichar-ai-idle-enabled",
             label: this.STRINGS.IDLE_ENABLED_LABEL,
@@ -298,13 +309,25 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
             }
         };
 
+        const followUpCard = document.createElement("div");
+        followUpCard.className = "aichar-feature-card is-enabled";
+        followUpCard.style.padding = "0.8em 1em";
+        followUpCard.appendChild(GuiHelper.createFormField(FIELD_FOLLOW_UP));
+
         const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_IDLE_ENABLED, this.settings.idleEnabled);
-        const card = featureTuple.card;
+        const idleCard = featureTuple.card;
         const content = featureTuple.contentArea;
 
         content.appendChild(GuiHelper.createFormField(FIELD_IDLE_INTERVAL));
 
-        return card;
+        const wrapper = document.createElement("div");
+        wrapper.style.display = "flex";
+        wrapper.style.flexDirection = "column";
+        wrapper.style.gap = "0.7em";
+        wrapper.appendChild(followUpCard);
+        wrapper.appendChild(idleCard);
+
+        return wrapper;
     }
 
     private showErrorDialog(title: string, description: string) {

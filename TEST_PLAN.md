@@ -90,7 +90,9 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
 - [ ] **Queue While Generating:** Send a message while Status is `Generating response...` → queued and processed right after without dropping.
 - [ ] **Whisper-Back:** Whisper `"Can you hear me?"` to the AI → AI replies as a **Whisper** back.
 - [ ] **Gag & Sensory Immersion:** Talk to the AI while gagged and blindfolded → spoken words garbled by `SpeechGarble`, `*emotes*` readable, no visual descriptions while blindfolded.
-- [ ] **Idle Ticks:** Enable idle ticks (or click **Force Idle Tick** in Debug) → takes initiative, caps at 2 consecutive idle turns when room stays silent, resets on human activity.
+- [ ] **Idle Ticks & Follow-Up Turns:**
+  - Enable idle ticks (or click **Force Idle Tick** in Debug) → takes initiative, caps at 2 consecutive idle turns when room stays silent, resets on human activity.
+  - Ask for continuous intimate stimulation or switch to **Latex & Doll Collector Dom** → AI uses `follow_up: true` / `[[CONTINUE]]` to automatically take 6s-spaced follow-up turns (capped at 10 beats, visible in Debug → `Follow-Ups`), and stops immediately if you send a message.
 - [ ] **Quick `/aichar` Commands:** Test `/aichar off`, `/aichar on`, `/aichar persona`, `/aichar persona headmistress`, `/aichar idle on`, `/aichar idle off`, `/aichar clear`.
   - Colored local confirmation messages; switching persona auto-clears AI history.
 - [ ] **Room Change Reset:** Leave room and join another → `Memory: 0 messages in context`, room name updated, stripped-clothes snapshot cleared.

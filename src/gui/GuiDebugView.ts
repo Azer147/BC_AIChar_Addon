@@ -63,6 +63,11 @@ export class GuiDebugView extends GuiViewBase {
                 const idleLabel = s.idleEnabled
                     ? `Enabled (${s.idleSecondsElapsed}s / ${s.idleIntervalSeconds}s, consecutive: ${s.consecutiveIdleTurns}/${s.maxConsecutiveIdleTurns})`
                     : "Off";
+                const followUpLabel = !s.followUpEnabled
+                    ? "Off"
+                    : s.hasPendingFollowUp
+                        ? `Scheduled (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`
+                        : `Ready (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`;
                 const totalCachePct = s.totalPromptTokens > 0
                     ? Math.round((s.totalCachedTokens / s.totalPromptTokens) * 100)
                     : 0;
@@ -71,6 +76,7 @@ export class GuiDebugView extends GuiViewBase {
                     `Status:          ${stateLabel}`,
                     `Room:            ${s.roomName ?? "(Not in room)"} (${s.actionableTargetCount} actionable other player${s.actionableTargetCount === 1 ? "" : "s"})`,
                     `Memory:          ${s.historyLength} messages in context | ${s.sessionTurns} turns logged`,
+                    `Follow-Ups:      ${followUpLabel}`,
                     `Idle Ticks:      ${idleLabel}`,
                     `Last Turn:       ${s.lastUsageSummary ?? "No turns yet"}`,
                     `Session Tokens:  in ${s.totalPromptTokens} (${s.totalCachedTokens} cached, ${totalCachePct}%) | out ${s.totalCompletionTokens}`,
