@@ -13,6 +13,7 @@ import {
 import {
     AllowedPoseName,
     changeVibrators,
+    EquipIntensityMode,
     EquipItemRequest,
     ITEM_CATEGORIES,
     ITEM_THEMES,
@@ -136,6 +137,8 @@ export class AiCharacterModule extends ModuleBase {
     private consecutiveIdleTurns: number = 0;
     private currentRoomKey?: string;
     private lastActiveCharacterId?: string;
+    private sceneSummary: string = "";
+    private isSummarizing: boolean = false;
     // Debug metrics & trigger diagnostics
     private lastLatencyMs?: number;
     private totalPromptTokens: number = 0;
@@ -188,6 +191,7 @@ export class AiCharacterModule extends ModuleBase {
         }
         this.pendingInputs = [];
         this.conversationHistory = [];
+        this.sceneSummary = "";
         this.consecutiveIdleTurns = 0;
         this.lastActiveSpeaker = undefined;
         this.lastRoomActivityTime = Date.now();
@@ -438,13 +442,22 @@ export class AiCharacterModule extends ModuleBase {
             logEntry.systemPrompt = systemPrompt;
             logEntry.roomState = roomState;
 
-            // Attach the live [CURRENT ROOM STATE] ephemerally to the latest user message in the request
-            // (never stored in conversationHistory), keeping `systemPrompt` static for prompt caching.
+            // Attach the rolling [SCENE SUMMARY] (if any) + live [CURRENT ROOM STATE] ephemerally to the latest
+            // user message in the request (never stored in conversationHistory), keeping `systemPrompt` static.
+            const contextPrefixParts: string[] = [];
+            if (this.sceneSummary) {
+                contextPrefixParts.push(`[SCENE SUMMARY SO FAR]\n${this.sceneSummary}`);
+            }
+            if (roomState) {
+                contextPrefixParts.push(roomState);
+            }
+            const contextPrefix = contextPrefixParts.join("\n\n");
+
             const requestMessages: OpenRouterChatMessage[] = this.conversationHistory.map((msg, idx) => {
-                if (roomState && idx === this.conversationHistory.length - 1 && msg.role === "user") {
+                if (contextPrefix && idx === this.conversationHistory.length - 1 && msg.role === "user") {
                     return {
                         ...msg,
-                        content: `${roomState}\n\n${msg.content ?? ""}`,
+                        content: `${contextPrefix}\n\n${msg.content ?? ""}`,
                     };
                 }
                 return msg;
@@ -586,10 +599,11 @@ export class AiCharacterModule extends ModuleBase {
     }
 
     // Characters the AI is allowed to target with an action.
-    // When `includeSelf` is true, includes Player so the AI can pose, strip, or equip/remove items on itself.
+    // When `includeSelf` is true AND `allowedActions.selfTarget` is enabled, includes Player.
     private getActionableTargets(includeSelf: boolean = true): Character[] {
+        const allowSelf = includeSelf && this.settings.allowedActions.selfTarget !== false;
         return ChatRoomCharacter.filter(C => {
-            if (C.MemberNumber === Player.MemberNumber) return includeSelf;
+            if (C.MemberNumber === Player.MemberNumber) return allowSelf;
             return this.settings.allowedPlayers.length === 0 ||
                 this.settings.allowedPlayers.some(p => p.memberNumber === C.MemberNumber);
         });
@@ -631,6 +645,11 @@ export class AiCharacterModule extends ModuleBase {
                                 type: "string",
                                 enum: Object.keys(ITEM_THEMES),
                                 description: "Optional material/style theme to match across equipped items (e.g. 'leather', 'latex', 'rope', 'futuristic', 'metal', 'petplay', 'plush', 'medical', 'wooden', 'chain'). If omitted, automatically matches the target's existing theme.",
+                            },
+                            intensity: {
+                                type: "string",
+                                enum: ["normal", "strict", "random"],
+                                description: "Optional extended-item option setting: 'normal' (default BC setting), 'strict' (heavier/tighter extended options when available), or 'random' (varied extended options).",
                             },
                             items: {
                                 type: "array",
@@ -730,70 +749,76 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
-        // 3. set_pose (always enabled, supports self-targeting)
-        tools.push({
-            type: "function",
-            function: {
-                name: SET_POSE_TOOL_NAME,
-                description: "Change a character's (or your own) physical posture/pose in BC.",
-                parameters: {
-                    type: "object",
-                    properties: {
-                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
-                        pose: {
-                            type: "string",
-                            enum: ["Kneel", "Stand", "LegsClosed", "LegsOpen", "Spread", "AllFours", "Hogtie"],
-                            description: "Posture to apply: Kneel, Stand, LegsClosed, LegsOpen, Spread, AllFours, or Hogtie.",
+        // 3. set_pose (gated by allowedActions.pose)
+        if (this.settings.allowedActions.pose !== false) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: SET_POSE_TOOL_NAME,
+                    description: "Change a character's (or your own) physical posture/pose in BC.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            pose: {
+                                type: "string",
+                                enum: ["Kneel", "Stand", "LegsClosed", "LegsOpen", "Spread", "AllFours", "Hogtie"],
+                                description: "Posture to apply: Kneel, Stand, LegsClosed, LegsOpen, Spread, AllFours, or Hogtie.",
+                            },
                         },
+                        required: ["target", "pose"],
                     },
-                    required: ["target", "pose"],
                 },
-            },
-        });
+            });
+        }
 
-        // 4. strip_character (always enabled, supports self-targeting)
-        tools.push({
-            type: "function",
-            function: {
-                name: STRIP_CHARACTER_TOOL_NAME,
-                description: "Strip clothes from a character (or yourself) down to underwear or completely naked.",
-                parameters: {
-                    type: "object",
-                    properties: {
-                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
-                        layer: {
-                            type: "string",
-                            enum: ["underwear", "naked"],
-                            description: "'underwear' removes outer clothes leaving bra/panties; 'naked' removes all clothes.",
+        // 4. strip_character (gated by allowedActions.strip)
+        if (this.settings.allowedActions.strip !== false) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: STRIP_CHARACTER_TOOL_NAME,
+                    description: "Strip clothes from a character (or yourself) down to underwear or completely naked.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            layer: {
+                                type: "string",
+                                enum: ["underwear", "naked"],
+                                description: "'underwear' removes outer clothes leaving bra/panties; 'naked' removes all clothes.",
+                            },
                         },
+                        required: ["target", "layer"],
                     },
-                    required: ["target", "layer"],
                 },
-            },
-        });
+            });
+        }
 
-        // 5. interact_device (always enabled, supports self-targeting)
-        tools.push({
-            type: "function",
-            function: {
-                name: INTERACT_DEVICE_TOOL_NAME,
-                description: "Trigger a shock on a worn [Shockable] device or adjust vibration levels on worn vibrators.",
-                parameters: {
-                    type: "object",
-                    properties: {
-                        target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
-                        action: {
-                            type: "string",
-                            enum: ["shock", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"],
+        // 5. interact_device (gated by allowedActions.devices)
+        if (this.settings.allowedActions.devices !== false) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: INTERACT_DEVICE_TOOL_NAME,
+                    description: "Trigger a shock on a worn [Shockable] device or adjust vibration levels on worn vibrators.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            action: {
+                                type: "string",
+                                enum: ["shock", "vibe_increase", "vibe_decrease", "vibe_max", "vibe_off"],
+                            },
                         },
+                        required: ["target", "action"],
                     },
-                    required: ["target", "action"],
                 },
-            },
-        });
+            });
+        }
 
-        // 6. perform_action (always enabled, targets other characters in room)
-        if (otherTargets.length > 0) {
+        // 6. perform_action (gated by allowedActions.activities, targets other characters in room)
+        if (this.settings.allowedActions.activities !== false && otherTargets.length > 0) {
             tools.push({
                 type: "function",
                 function: {
@@ -857,6 +882,7 @@ export class AiCharacterModule extends ModuleBase {
             });
 
             const theme = typeof call.arguments?.theme === "string" ? (call.arguments.theme as ItemThemeName) : undefined;
+            const intensity = typeof call.arguments?.intensity === "string" ? (call.arguments.intensity as EquipIntensityMode) : undefined;
             const isLocked = call.arguments?.locked === true;
             const lockType = (call.arguments?.lock_type as PadlockType) || "MetalPadlock";
             const timerMinutes = typeof call.arguments?.timer_minutes === "number" ? call.arguments.timer_minutes : undefined;
@@ -865,6 +891,7 @@ export class AiCharacterModule extends ModuleBase {
 
             const res = resolveAndEquipItems(target, requests, {
                 theme,
+                intensity,
                 recentItemNames: this.recentEquippedItems,
                 lockType: isLocked ? lockType : undefined,
                 timerMinutes,
@@ -1083,7 +1110,8 @@ export class AiCharacterModule extends ModuleBase {
         if (!ServerPlayerIsInChatRoom()) {
             return "(Not currently in a chat room)";
         }
-        return buildAppearanceSummary(this.settings) ?? "(Item/clothes awareness and item actions are all disabled)";
+        const state = buildAppearanceSummary(this.settings) ?? "(Item/clothes awareness and item actions are all disabled)";
+        return this.sceneSummary ? `[SCENE SUMMARY SO FAR]\n${this.sceneSummary}\n\n${state}` : state;
     }
 
     public getDebugStatus(): DebugStatusSnapshot {
@@ -1215,6 +1243,7 @@ export class AiCharacterModule extends ModuleBase {
     public clearSessionHistory(): void {
         this.sessionHistory = [];
         this.conversationHistory = [];
+        this.sceneSummary = "";
         this.sessionTurnCounter = 0;
         this.lastRoomSnapshot = undefined;
         this.recentEquippedItems = [];
@@ -1245,12 +1274,53 @@ export class AiCharacterModule extends ModuleBase {
     }
 
     private trimHistory(): void {
+        const dropped: OpenRouterChatMessage[] = [];
         if (this.conversationHistory.length > MAX_HISTORY_MESSAGES) {
-            this.conversationHistory.splice(0, this.conversationHistory.length - MAX_HISTORY_MESSAGES);
+            dropped.push(...this.conversationHistory.splice(0, this.conversationHistory.length - MAX_HISTORY_MESSAGES));
         }
         // Never leave orphaned `tool` or `assistant(tool_calls)` messages at the start of history.
         while (this.conversationHistory.length > 0 && this.conversationHistory[0].role !== "user") {
-            this.conversationHistory.shift();
+            const shifted = this.conversationHistory.shift();
+            if (shifted) dropped.push(shifted);
+        }
+
+        // Fold dropped dialogue turns into the rolling scene summary asynchronously (non-blocking).
+        const droppedTextLines = dropped
+            .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim().length > 0)
+            .map(m => `${m.role === "user" ? "Room" : getNameOrNickname(Player)}: ${m.content!.trim()}`);
+
+        if (droppedTextLines.length >= 2) {
+            this.updateSceneSummary(droppedTextLines);
+        }
+    }
+
+    private async updateSceneSummary(droppedLines: string[]): Promise<void> {
+        if (this.isSummarizing || !this.settings.apiKey || !this.settings.model) return;
+        this.isSummarizing = true;
+        try {
+            const prompt =
+                "Update the brief roleplay scene summary below using the newly archived chat lines. " +
+                "Keep ONLY key ongoing facts: established dynamic/titles, active games/dares/scores, promises, and major events. " +
+                "Output 2-4 concise bullet points (max ~60 words total), plain text only.";
+            const userInput = this.sceneSummary
+                ? `Existing summary:\n${this.sceneSummary}\n\nNewly archived lines:\n${droppedLines.join("\n")}`
+                : `Newly archived lines:\n${droppedLines.join("\n")}`;
+
+            const res = await requestChatCompletion(
+                this.settings.apiKey,
+                this.settings.model,
+                prompt,
+                [{ role: "user", content: userInput }],
+                []
+            );
+            if (res.content && res.content.trim().length > 0) {
+                this.sceneSummary = res.content.trim();
+                this.logTriggerEvent("Updated rolling scene summary");
+            }
+        } catch (err) {
+            console.warn("AIChar: Scene summary update failed:", err);
+        } finally {
+            this.isSummarizing = false;
         }
     }
 

@@ -924,9 +924,12 @@ export interface EquipItemRequest {
     hint?: string;
 }
 
+export type EquipIntensityMode = "normal" | "strict" | "random";
+
 export interface ResolveEquipOptions extends LockItemOptions {
     theme?: ItemThemeName;
     recentItemNames?: string[];
+    intensity?: EquipIntensityMode;
 }
 
 export interface ItemCategoryDefinition {
@@ -1126,8 +1129,8 @@ export function resolveAndEquipItems(
     const equipped: { item: Item; slot: AssetGroupItemName }[] = [];
     const failed: string[] = [];
 
-    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
-        return { equipped, failed: ["Cannot equip items on yourself while your arms/hands are bound."] };
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { equipped, failed: ["Cannot equip items while your arms/hands are bound."] };
     }
 
     const effectiveTheme = options?.theme ?? inferTargetTheme(target);
@@ -1210,6 +1213,16 @@ export function resolveAndEquipItems(
         InventoryWear(target, bestChoice.asset.Name, bestChoice.slot);
         const worn = InventoryGet(target, bestChoice.slot);
         if (worn && worn.Asset.Name === bestChoice.asset.Name) {
+            if (worn.Asset.Extended && options?.intensity && options.intensity !== "normal") {
+                try {
+                    const desiredEffects: EffectName[] = options.intensity === "strict"
+                        ? ["Block", "GagHeavy", "GagTotal", "BlindTotal", "Chaste"]
+                        : [];
+                    randomizeExtendedItem(target, worn, desiredEffects);
+                } catch (err) {
+                    console.warn("AIChar: randomizeExtendedItem failed:", err);
+                }
+            }
             if (options?.lockType) {
                 applyPadlockToItem(target, worn, options);
             }
@@ -1293,8 +1306,8 @@ export function removeBatchItems(target: Character, itemsOrCategories: string[])
     const removed: Item[] = [];
     const failed: string[] = [];
 
-    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
-        return { removed, failed: ["Cannot remove items from yourself while your arms/hands are bound."] };
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { removed, failed: ["Cannot remove items while your arms/hands are bound."] };
     }
 
     // Collect all unique candidate items first, then run up to 2 passes so that removing an outer
@@ -1370,8 +1383,8 @@ export function lockWornItems(target: Character, itemsOrCategories: string[], op
     const locked: Item[] = [];
     const failed: string[] = [];
 
-    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
-        return { locked, failed: ["Cannot lock items on yourself while your arms/hands are bound."] };
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { locked, failed: ["Cannot lock items while your arms/hands are bound."] };
     }
 
     const effectiveOptions: LockItemOptions = {
@@ -1419,8 +1432,8 @@ export function unlockWornItems(target: Character, itemsOrCategories: string[]):
     const unlocked: Item[] = [];
     const failed: string[] = [];
 
-    if (target.MemberNumber === Player.MemberNumber && typeof Player.CanInteract === "function" && !Player.CanInteract()) {
-        return { unlocked, failed: ["Cannot unlock items on yourself while your arms/hands are bound."] };
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { unlocked, failed: ["Cannot unlock items while your arms/hands are bound."] };
     }
 
     const processedSlots = new Set<string>();
@@ -1492,6 +1505,9 @@ export function setCharacterPose(target: Character, pose: AllowedPoseName): { su
 }
 
 export function stripCharacter(target: Character, layer: "underwear" | "naked"): { stripped: boolean; description: string } {
+    if (typeof Player.CanInteract === "function" && !Player.CanInteract()) {
+        return { stripped: false, description: "unable to be stripped while your arms/hands are bound" };
+    }
     if (layer === "naked") {
         if (isCharacterNakedAdv(target)) {
             return { stripped: false, description: "completely naked" };

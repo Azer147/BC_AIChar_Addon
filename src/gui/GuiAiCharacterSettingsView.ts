@@ -26,8 +26,13 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         AWARE_OF_ITEMS_LABEL: "AI aware of items on characters",
         AWARE_OF_CLOTHES_LABEL: "AI aware of characters' clothes",
         ACTIONS_TITLE: "Allowed Actions",
-        ALLOW_RESTRAIN_LABEL: "AI can restrain other characters",
-        ALLOW_REMOVE_ITEM_LABEL: "AI can remove items from other characters",
+        ALLOW_RESTRAIN_LABEL: "AI can equip & lock restraints/items",
+        ALLOW_REMOVE_ITEM_LABEL: "AI can unlock & remove restraints/items",
+        ALLOW_POSE_LABEL: "AI can change poses",
+        ALLOW_STRIP_LABEL: "AI can strip clothes",
+        ALLOW_DEVICES_LABEL: "AI can trigger shocks & change vibrators",
+        ALLOW_ACTIVITIES_LABEL: "AI can perform physical activities (spank, pet, kiss, etc.)",
+        ALLOW_SELF_TARGET_LABEL: "AI can target itself (self-pose, self-strip, self-equip)",
         IDLE_TITLE: "Idle / Autonomous Behavior",
         IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
         IDLE_INTERVAL_LABEL: "Idle interval (seconds)",
@@ -166,6 +171,56 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
                 this.shouldSaveSetting = true;
             }
         };
+        const FIELD_ALLOW_POSE: GuiFormField = {
+            html_id: "aichar-ai-allow-pose",
+            label: this.STRINGS.ALLOW_POSE_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.pose,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.pose = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_ALLOW_STRIP: GuiFormField = {
+            html_id: "aichar-ai-allow-strip",
+            label: this.STRINGS.ALLOW_STRIP_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.strip,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.strip = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_ALLOW_DEVICES: GuiFormField = {
+            html_id: "aichar-ai-allow-devices",
+            label: this.STRINGS.ALLOW_DEVICES_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.devices,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.devices = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_ALLOW_ACTIVITIES: GuiFormField = {
+            html_id: "aichar-ai-allow-activities",
+            label: this.STRINGS.ALLOW_ACTIVITIES_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.activities,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.activities = value;
+                this.shouldSaveSetting = true;
+            }
+        };
+        const FIELD_ALLOW_SELF_TARGET: GuiFormField = {
+            html_id: "aichar-ai-allow-self-target",
+            label: this.STRINGS.ALLOW_SELF_TARGET_LABEL,
+            type: "checkbox",
+            default_value: this.settings.allowedActions.selfTarget,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.selfTarget = value;
+                this.shouldSaveSetting = true;
+            }
+        };
 
         const featureTuple = GuiHelper.createFeatureToggleCard(FIELD_TITLE, true);
         const card = featureTuple.card;
@@ -173,6 +228,11 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
 
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_RESTRAIN));
         content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_REMOVE_ITEM));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_POSE));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_STRIP));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_DEVICES));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_ACTIVITIES));
+        content.appendChild(GuiHelper.createFormField(FIELD_ALLOW_SELF_TARGET));
 
         return card;
     }

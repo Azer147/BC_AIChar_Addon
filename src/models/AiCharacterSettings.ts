@@ -17,11 +17,16 @@ export interface AiCharacterSettings {
     // Opt-in (default off) awareness of what's currently worn/equipped, added to the system prompt.
     awareOfItems: boolean;
     awareOfClothes: boolean;
-    // Opt-in (default off) allow-list of action categories the AI may use via tool-calling, on top of
+    // Allow-list of action categories the AI may use via tool-calling, on top of
     // whatever BC's own Item Permissions/Limits/blacklist already allow server-side for the target.
     allowedActions: {
         restrain: boolean;
         removeItem: boolean;
+        pose: boolean;
+        strip: boolean;
+        devices: boolean;
+        activities: boolean;
+        selfTarget: boolean;
     };
     // Opt-in (default off) autonomous idle ticks when the room has been quiet.
     idleEnabled: boolean;
@@ -191,6 +196,11 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
     allowedActions: {
         restrain: false,
         removeItem: false,
+        pose: true,
+        strip: true,
+        devices: true,
+        activities: true,
+        selfTarget: true,
     },
     idleEnabled: false,
     idleIntervalSeconds: 90,
