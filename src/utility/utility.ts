@@ -43,15 +43,20 @@ export function sendCharacterChat(message: string, whisperTarget?: number): void
 		// Prevent accidentally glued emotes like "*...**...*"
 		const line = rawLine.replace(/\*(\s*)\*/g, "* *");
 
-		// Standalone *emote* line in public chat -> send as native BC Emote (no SpeechGarble)
+		// Standalone 3rd-person *emote* line in public chat -> send as native BC Emote (no SpeechGarble).
+		// Keep 1st-person emotes (e.g. "*I crouch...*") as Chat so BC doesn't prepend "*Name I crouch...*".
 		const isStandaloneEmote = line.startsWith("*") && line.endsWith("*") && line.length >= 3 && line.indexOf("*", 1) === line.length - 1;
 		if (whisperTarget === undefined && isStandaloneEmote) {
-			ServerSend("ChatRoomChat", {
-				Content: line.slice(1, -1).trim(),
-				Type: "Emote",
-				Target: undefined,
-			});
-			continue;
+			const inner = line.slice(1, -1).trim();
+			const isFirstPerson = /^(i|i'm|i've|i'll|i'd|my|me)\b/i.test(inner);
+			if (!isFirstPerson) {
+				ServerSend("ChatRoomChat", {
+					Content: inner,
+					Type: "Emote",
+					Target: undefined,
+				});
+				continue;
+			}
 		}
 
 		let finalMessage = line;

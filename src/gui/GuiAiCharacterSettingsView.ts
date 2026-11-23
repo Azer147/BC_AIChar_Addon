@@ -2,6 +2,8 @@ import { GuiHelper, GuiFormField } from "./GuiHelper";
 import GuiViewBase from "./GuiViewBase";
 import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/CharacterWrapper";
 import { AiCharacterSettings, AiCharacterPersona, DefaultAiCharacterSettings } from "@/models/AiCharacterSettings";
+import ModuleManager from "@/utility/ModuleManager";
+import { AiCharacterModule } from "@/modules/AiCharacterModule";
 
 export class GuiAiCharacterSettingsView extends GuiViewBase {
     private shouldSaveSetting: boolean = false;
@@ -262,9 +264,10 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
                         if (index !== -1) {
                             this.settings.characters.splice(index, 1);
                         }
-                        // If the removed persona was the active one, fall back to whatever remains.
+                        // If the removed persona was the active one, fall back to whatever remains and clear AI history.
                         if (this.settings.activeCharacterId === removedId) {
                             this.settings.activeCharacterId = this.settings.characters[0].id;
+                            ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.clearSessionHistory();
                         }
                         this.editingCharacterId = this.settings.characters[0].id;
                         this.shouldSaveSetting = true;

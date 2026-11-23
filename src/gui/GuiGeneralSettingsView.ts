@@ -6,6 +6,8 @@ import { GuiMainView } from "./GuiMainView";
 import { GeneralSettings } from "@/models/GeneralSettings";
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 import { getNameOrNickname } from "@/utility/utility";
+import ModuleManager from "@/utility/ModuleManager";
+import { AiCharacterModule } from "@/modules/AiCharacterModule";
 
 export class GuiGeneralSettingsView extends GuiViewBase {
     private shouldSaveSetting: boolean = false;
@@ -132,8 +134,11 @@ export class GuiGeneralSettingsView extends GuiViewBase {
             default_value: aiCharacterSettings.activeCharacterId,
             options: aiCharacterSettings.characters.map(c => ({ value: c.id, label: c.name })),
             onChange: (value: string) => {
-                aiCharacterSettings.activeCharacterId = value;
-                this.shouldSaveSetting = true;
+                if (aiCharacterSettings.activeCharacterId !== value) {
+                    aiCharacterSettings.activeCharacterId = value;
+                    this.shouldSaveSetting = true;
+                    ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.clearSessionHistory();
+                }
             }
         };
 

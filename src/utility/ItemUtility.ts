@@ -1539,20 +1539,54 @@ export function changeVibrators(target: Character, direction: "up" | "down" | "m
         if (!isVibratorItem(item)) continue;
         if (!item.Property) item.Property = {};
         const prop = item.Property as any;
-        if (typeof prop.Intensity !== "number") {
-            prop.Intensity = -1;
-        }
-        const current = prop.Intensity as number;
+        const current = typeof prop.Intensity === "number" ? (prop.Intensity as number) : -1;
+
         let next = current;
         if (direction === "off") next = -1;
         else if (direction === "max") next = 3;
         else if (direction === "up" && current < 3) next = current === -1 ? 0 : current + 1;
         else if (direction === "down" && current > -1) next = current - 1;
 
-        if (next !== current) {
+        if (next === current) continue;
+
+        const lookupKey = `${item.Asset.Group.Name}${item.Asset.Name}`;
+        const desiredMode = VIBRATOR_MODE_BY_INTENSITY[next];
+        let appliedViaBcApi = false;
+
+        // 1. Standard VibratingItem archetype (e.g. Vibrating Egg, Bullet Vibrator, etc.)
+        const vibratorData = typeof VibratorModeDataLookup !== "undefined" ? VibratorModeDataLookup[lookupKey] : undefined;
+        if (vibratorData && typeof VibratorModeSetOptionByName === "function") {
+            const matchOption =
+                vibratorData.options.find(o => o.Property?.Intensity === next) ??
+                (desiredMode ? vibratorData.options.find(o => o.Name === desiredMode) : undefined);
+            if (matchOption) {
+                VibratorModeSetOptionByName(target, item, matchOption.Name);
+                appliedViaBcApi = true;
+            }
+        }
+
+        // 2. Modular items with a vibrating module (e.g. Futuristic Vibrator, Lovense-style modular toys)
+        if (!appliedViaBcApi && typeof ModularItemDataLookup !== "undefined" && typeof ExtendedItemSetOption === "function") {
+            const modularData = ModularItemDataLookup[lookupKey];
+            if (modularData?.modules) {
+                for (const mod of modularData.modules) {
+                    const matchOptIdx = mod.Options.findIndex(o => o.Property?.Intensity === next);
+                    if (matchOptIdx !== -1) {
+                        const prevIdx = item.Property?.TypeRecord?.[mod.Key] ?? 0;
+                        const prevOpt = mod.Options[prevIdx] ?? mod.Options[0];
+                        ExtendedItemSetOption(modularData, target, item, mod.Options[matchOptIdx], prevOpt, true, true);
+                        appliedViaBcApi = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback for custom/simple items without VibratorModeDataLookup or ModularItemDataLookup
+        if (!appliedViaBcApi) {
             prop.Intensity = next;
-            if (VIBRATOR_MODE_BY_INTENSITY[next]) {
-                prop.Mode = VIBRATOR_MODE_BY_INTENSITY[next];
+            if (desiredMode) {
+                prop.Mode = desiredMode;
             }
             if (next === -1) {
                 if (Array.isArray(prop.Effect)) {
@@ -1563,8 +1597,9 @@ export function changeVibrators(target: Character, direction: "up" | "down" | "m
                 if (!Array.isArray(prop.Effect)) prop.Effect = [];
                 if (!prop.Effect.includes("Vibrating")) prop.Effect.push("Vibrating");
             }
-            changed.push(item);
         }
+
+        changed.push(item);
     }
 
     if (changed.length > 0) {

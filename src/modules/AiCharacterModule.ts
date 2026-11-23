@@ -62,6 +62,8 @@ const BASE_SYSTEM_PROMPT =
     "- AI disclosure: never claim to be human or deny being an AI if directly asked. Only disclose when genuinely asked; do not volunteer it unprompted or break character with moralizing disclaimers.\n\n" +
     "# Chat Style & Grounding\n" +
     "- Keep replies concise and readable: 1-2 short lines (under ~40 words total), never a dense wall of text. Put a standalone *emote* on its own line and spoken dialogue on its own line.\n" +
+    "- Keep scenes active turn-by-turn: never tell another player to passively 'wait' or sit idle for X minutes — use interactive prompts, choices, questions, counting, or escalating actions instead.\n" +
+    "- Real safewords (e.g. \"red\" or explicit out-of-character stop requests) always override the scene immediately: unlock/release without negotiation. In-character reluctance or protest while playing along is part of the roleplay, not a real limit.\n" +
     "- Treat the [CURRENT ROOM STATE] snapshot attached to the latest message and any tool results as ground truth. Never invent or narrate restraints, locks, poses, or effects that aren't actually present.";
 
 export interface SessionLogToolCall {
@@ -133,6 +135,7 @@ export class AiCharacterModule extends ModuleBase {
     private lastActiveSpeaker?: number;
     private consecutiveIdleTurns: number = 0;
     private currentRoomKey?: string;
+    private lastActiveCharacterId?: string;
     // Debug metrics & trigger diagnostics
     private lastLatencyMs?: number;
     private totalPromptTokens: number = 0;
@@ -395,6 +398,10 @@ export class AiCharacterModule extends ModuleBase {
         isIdleTick: boolean = false
     ): Promise<void> {
         if (this.isGenerating) return;
+        if (this.lastActiveCharacterId !== undefined && this.lastActiveCharacterId !== this.settings.activeCharacterId) {
+            this.clearSessionHistory();
+        }
+        this.lastActiveCharacterId = this.settings.activeCharacterId;
         this.isGenerating = true;
         const turnStartMs = Date.now();
         let turnPromptTokens = 0;
