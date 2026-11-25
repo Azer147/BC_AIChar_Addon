@@ -17,8 +17,8 @@ export class GuiPersonasView extends GuiViewBase {
         PAGE_TITLE: "Personas",
         SELECT_CHARACTER_LABEL: "Select Persona to Edit",
         CHARACTER_NAME_LABEL: "Name",
-        CHARACTER_NICKNAME_TITLE_LABEL: "Nickname Title",
-        CHARACTER_NICKNAME_TITLE_DESC: "Optional prefix added before your original nickname/Name while AI is ON with this persona (e.g. 'Mistress' -> 'Mistress Aze'). Reverts when AI turns off or switches.",
+        CHARACTER_NICKNAME_TITLE_LABEL: "Persona Nickname",
+        CHARACTER_NICKNAME_TITLE_DESC: "Optional nickname to wear while AI is ON with this persona (e.g. 'Mistress Aze'). Reverts to your original nickname when AI turns off or switches.",
         CHARACTER_WARDROBE_OUTFIT_LABEL: "Persona Outfit (Wardrobe)",
         CHARACTER_WARDROBE_OUTFIT_DESC: "Optional BC Wardrobe outfit to wear when this persona is active. Reverts to your original clothes when AI turns off or switches.",
         CHARACTER_PROMPT_LABEL: "Character Prompt",
@@ -56,7 +56,9 @@ export class GuiPersonasView extends GuiViewBase {
     public unload() {
         if (this.shouldSaveSetting) {
             saveSettings(this.character);
-            ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
+            if (this.character.IsPlayer()) {
+                ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
+            }
         }
     }
 
@@ -135,10 +137,12 @@ export class GuiPersonasView extends GuiViewBase {
                         }
                         if (this.settings.activeCharacterId === removedId) {
                             this.settings.activeCharacterId = this.settings.characters[0].id;
-                            const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
-                            ai?.clearSessionHistory();
-                            ai?.syncPersonaOverrides();
-                            GuiMainView.refreshHeaderBadge();
+                            if (this.character.IsPlayer()) {
+                                const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                                ai?.clearSessionHistory();
+                                ai?.syncPersonaOverrides();
+                            }
+                            GuiMainView.refreshHeaderBadge(this.character);
                         }
                         this.editingCharacterId = this.settings.characters[0].id;
                         this.shouldSaveSetting = true;
@@ -164,6 +168,9 @@ export class GuiPersonasView extends GuiViewBase {
                             if (existing) {
                                 existing.name = preset.name;
                                 existing.characterPrompt = preset.characterPrompt;
+                                if (!existing.nicknameTitle && preset.nicknameTitle) {
+                                    existing.nicknameTitle = preset.nicknameTitle;
+                                }
                             } else {
                                 this.settings.characters.push({ ...preset });
                             }
@@ -214,10 +221,13 @@ export class GuiPersonasView extends GuiViewBase {
             if (this.settings.activeCharacterId !== editingCharacter.id) {
                 this.settings.activeCharacterId = editingCharacter.id;
                 saveSettings(this.character);
-                const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
-                ai?.clearSessionHistory();
-                ai?.syncPersonaOverrides();
-                GuiMainView.refreshHeaderBadge();
+                this.shouldSaveSetting = false;
+                if (this.character.IsPlayer()) {
+                    const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                    ai?.clearSessionHistory();
+                    ai?.syncPersonaOverrides();
+                }
+                GuiMainView.refreshHeaderBadge(this.character);
                 this.rebuildCharactersSection();
             }
         };
@@ -243,12 +253,12 @@ export class GuiPersonasView extends GuiViewBase {
             label: this.STRINGS.CHARACTER_NICKNAME_TITLE_LABEL,
             description: this.STRINGS.CHARACTER_NICKNAME_TITLE_DESC,
             type: "text",
-            max_length: 16,
+            max_length: 20,
             default_value: editingCharacter.nicknameTitle ?? "",
             onChange: (value: string) => {
                 editingCharacter.nicknameTitle = value.trim();
                 this.shouldSaveSetting = true;
-                if (editingCharacter.id === this.settings.activeCharacterId && this.settings.enable) {
+                if (this.character.IsPlayer() && editingCharacter.id === this.settings.activeCharacterId && this.settings.enable) {
                     ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
                 }
             }
@@ -259,33 +269,42 @@ export class GuiPersonasView extends GuiViewBase {
             GuiHelper.createFormField(FIELD_NICKNAME_TITLE)
         ));
 
-        const wardrobeSlots = getNamedPlayerWardrobeSlots();
-        const currentOutfit = editingCharacter.wardrobeOutfit ?? "";
-        const outfitStillExists = currentOutfit !== "" && wardrobeSlots.some(s => s.name === currentOutfit);
-        if (currentOutfit !== "" && !outfitStillExists) {
-            editingCharacter.wardrobeOutfit = "";
-            this.shouldSaveSetting = true;
-        }
-        const outfitOptions = [
-            { value: "", label: "No changes" },
-            ...wardrobeSlots.map(s => ({ value: s.name, label: s.name })),
-        ];
-        const FIELD_WARDROBE_OUTFIT: GuiFormField = {
-            html_id: "aichar-ai-character-wardrobe-outfit",
-            label: this.STRINGS.CHARACTER_WARDROBE_OUTFIT_LABEL,
-            description: this.STRINGS.CHARACTER_WARDROBE_OUTFIT_DESC,
-            type: "select",
-            default_value: outfitStillExists ? currentOutfit : "",
-            options: outfitOptions,
-            onChange: (value: string) => {
-                editingCharacter.wardrobeOutfit = value;
+        if (this.character.IsPlayer()) {
+            const wardrobeSlots = getNamedPlayerWardrobeSlots();
+            const currentOutfit = editingCharacter.wardrobeOutfit ?? "";
+            const outfitStillExists = currentOutfit !== "" && wardrobeSlots.some(s => s.name === currentOutfit);
+            if (currentOutfit !== "" && !outfitStillExists) {
+                editingCharacter.wardrobeOutfit = "";
                 this.shouldSaveSetting = true;
-                if (editingCharacter.id === this.settings.activeCharacterId && this.settings.enable) {
-                    ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
-                }
             }
-        };
-        container.appendChild(GuiHelper.createFormField(FIELD_WARDROBE_OUTFIT));
+            const outfitOptions = [
+                { value: "", label: "No changes" },
+                ...wardrobeSlots.map(s => ({ value: s.name, label: s.name })),
+            ];
+            const FIELD_WARDROBE_OUTFIT: GuiFormField = {
+                html_id: "aichar-ai-character-wardrobe-outfit",
+                label: this.STRINGS.CHARACTER_WARDROBE_OUTFIT_LABEL,
+                description: this.STRINGS.CHARACTER_WARDROBE_OUTFIT_DESC,
+                type: "select",
+                default_value: outfitStillExists ? currentOutfit : "",
+                options: outfitOptions,
+                onChange: (value: string) => {
+                    editingCharacter.wardrobeOutfit = value;
+                    this.shouldSaveSetting = true;
+                    if (editingCharacter.id === this.settings.activeCharacterId && this.settings.enable) {
+                        ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
+                    }
+                }
+            };
+            container.appendChild(GuiHelper.createFormField(FIELD_WARDROBE_OUTFIT));
+        } else {
+            const remoteOutfitNote = document.createElement("div");
+            remoteOutfitNote.style.fontSize = "0.86em";
+            remoteOutfitNote.style.color = "var(--aichar-text-muted)";
+            const outfitLabel = editingCharacter.wardrobeOutfit?.trim() || "No changes";
+            remoteOutfitNote.innerText = `Persona Outfit (Wardrobe): ${outfitLabel} (editable locally by player only)`;
+            container.appendChild(remoteOutfitNote);
+        }
 
         const FIELD_PROMPT: GuiFormField = {
             html_id: "aichar-ai-character-prompt",

@@ -46,7 +46,7 @@ import {
 } from "@/utility/ItemUtility";
 
 // Keep only the last N messages as conversation context, to bound token usage.
-const MAX_HISTORY_MESSAGES = 24;
+const MAX_HISTORY_MESSAGES = 48;
 
 // Keep track of recently equipped items to encourage variety across BC's catalog.
 const MAX_RECENT_EQUIPPED_ITEMS = 25;
@@ -65,6 +65,9 @@ const MAX_CONSECUTIVE_FOLLOWUPS = 10;
 const NO_REPLY_TOKEN = "[[NO_REPLY]]";
 // Sentinel the AI can append to schedule an automatic follow-up turn a few seconds later.
 const CONTINUE_TOKEN = "[[CONTINUE]]";
+
+const IDLE_TICK_PROMPT =
+    `[Idle tick: The room has been quiet for a while. You may take initiative in character — speak, emote, react to your current restraints/arousal, or perform an appropriate action. If there is nothing natural to do right now, reply with ${NO_REPLY_TOKEN}.]`;
 
 // Tool names
 const EQUIP_ITEMS_TOOL_NAME = "equip_items";
@@ -87,10 +90,10 @@ const BASE_SYSTEM_PROMPT =
     "- Stay in character: speak, react, and emote naturally as the persona below.\n" +
     "- AI disclosure: never claim to be human or deny being an AI if directly asked. Only disclose when genuinely asked; do not volunteer it unprompted or break character with moralizing disclaimers.\n\n" +
     "# Chat Style & Grounding\n" +
-    "- Keep replies concise and readable: 1-2 short lines (under ~40 words total), never a dense wall of text. Put a standalone *emote* on its own line and spoken dialogue on its own line.\n" +
+    "- Keep replies concise and readable: 1-2 short lines (under ~40 words total), never a dense wall of text. Put a standalone *emote* on its own line in 3rd-person verb-first form without repeating your name or 'I' (e.g. *smirks softly*, not *Name smirks* or *I smirk*), and put spoken dialogue on its own line.\n" +
     "- Keep scenes active turn-by-turn: never tell another player to passively 'wait' or sit idle for X minutes — use interactive prompts, choices, questions, counting, or escalating actions instead.\n" +
-    "- Real safewords (e.g. \"red\" or explicit out-of-character stop requests) always override the scene immediately: unlock/release without negotiation. In-character reluctance or protest while playing along is part of the roleplay, not a real limit.\n" +
-    "- Treat the [CURRENT ROOM STATE] snapshot attached to the latest message and any tool results as ground truth. Never invent or narrate restraints, locks, poses, or effects that aren't actually present.";
+    "- Real safewords (e.g. \"red\" or explicit out-of-character stop requests) always override the scene immediately: stop and unlock/release without negotiation. In-character reluctance or protest while playing along is part of the roleplay, not a real limit.\n" +
+    "- When [CURRENT ROOM STATE] is attached to the latest message, treat it and any tool results as ground truth. Never invent or narrate restraints, locks, poses, or effects that aren't actually present.";
 
 export interface SessionLogToolCall {
     name: string;
@@ -258,7 +261,7 @@ export class AiCharacterModule extends ModuleBase {
             const isFinal = this.consecutiveFollowUps >= MAX_CONSECUTIVE_FOLLOWUPS;
             this.logTriggerEvent(`Triggered Follow-up turn (${this.consecutiveFollowUps}/${MAX_CONSECUTIVE_FOLLOWUPS})`);
             this.generateReply(
-                `[Follow-up beat ${this.consecutiveFollowUps}/${MAX_CONSECUTIVE_FOLLOWUPS}${isFinal ? " (final automatic beat — wrap up and let your partner reply)" : ""}: Continue your ongoing continuous action or restraint layering based on the updated [CURRENT ROOM STATE], or stop if the scene has reached a natural pause.]`,
+                `[Follow-up beat ${this.consecutiveFollowUps}/${MAX_CONSECUTIVE_FOLLOWUPS}${isFinal ? " (final automatic beat — wrap up and let your partner reply)" : ""}: Continue your ongoing continuous action or restraint layering based on the updated [CURRENT ROOM STATE]. If the scene has reached a natural pause, wrap up briefly without setting follow_up or ${CONTINUE_TOKEN} (or reply with ${NO_REPLY_TOKEN} if nothing is needed).]`,
                 senderMemberNumber,
                 whisperTarget,
                 false,
@@ -523,7 +526,7 @@ export class AiCharacterModule extends ModuleBase {
         this.lastRoomActivityTime = Date.now();
         this.logTriggerEvent(`Triggered Idle tick (${this.consecutiveIdleTurns}/${MAX_CONSECUTIVE_IDLE_TURNS})`);
         this.generateReply(
-            `[Idle tick: The room has been quiet for a while. You may take initiative in character — speak, emote, react to your current restraints/arousal, or perform an appropriate action. If there is nothing natural to do right now, reply with ${NO_REPLY_TOKEN}.]`,
+            IDLE_TICK_PROMPT,
             undefined,
             undefined,
             true
@@ -779,83 +782,89 @@ export class AiCharacterModule extends ModuleBase {
 
     private buildToolDefinitions(): OpenRouterTool[] {
         const allTargets = this.getActionableTargets(true);
-        const otherTargets = this.getActionableTargets(false);
         if (allTargets.length === 0) return [];
 
         const allTargetEnum = allTargets.map(C => C.MemberNumber);
         const allTargetDesc = this.formatTargetDescription(allTargets);
+        const allowSelfTarget = this.settings.allowedActions.selfTarget !== false;
+        const allowFollowUp = this.settings.followUpEnabled !== false;
+        const selfNote = allowSelfTarget ? " (or yourself)" : "";
 
         const tools: OpenRouterTool[] = [];
 
         // 1. equip_items (gated by allowedActions.restrain)
         if (this.settings.allowedActions.restrain) {
+            const equipProps: Record<string, any> = {
+                target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                theme: {
+                    type: "string",
+                    enum: Object.keys(ITEM_THEMES),
+                    description: "Optional material/style theme to match across equipped items (e.g. 'leather', 'latex', 'rope', 'futuristic', 'metal', 'petplay', 'plush', 'medical', 'wooden', 'chain'). If omitted, automatically matches the target's existing theme.",
+                },
+                intensity: {
+                    type: "string",
+                    enum: ["normal", "strict", "random"],
+                    description: "Optional extended-item option setting: 'normal' (default BC setting), 'strict' (heavier/tighter extended options when available), or 'random' (varied extended options).",
+                },
+                items: {
+                    type: "array",
+                    description: "One or more items to equip at once.",
+                    items: {
+                        type: "object",
+                        properties: {
+                            category: {
+                                type: "string",
+                                enum: Object.keys(ITEM_CATEGORIES),
+                                description: "Item category: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices, Furniture, Handheld.",
+                            },
+                            hint: {
+                                type: "string",
+                                description: "Optional item type, style, or exact BC name (e.g. 'ball gag', 'armbinder', 'blindfold', 'vibrating egg', 'shock collar', 'rope'). Leave empty for a fitting themed item in that category.",
+                            },
+                        },
+                        required: ["category"],
+                    },
+                },
+                locked: {
+                    type: "boolean",
+                    description: "If true, snaps padlocks onto all lockable items equipped in this call. Defaults to false.",
+                },
+                lock_type: {
+                    type: "string",
+                    enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
+                    description: "Padlock type if locked=true. Defaults to MetalPadlock.",
+                },
+                timer_minutes: {
+                    type: "number",
+                    description: "For TimerPadlock: duration in minutes (1 to 120, e.g. 15).",
+                },
+                password: {
+                    type: "string",
+                    description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
+                },
+                hint: {
+                    type: "string",
+                    description: "For PasswordPadlock: clue or riddle displayed to the target.",
+                },
+            };
+            if (allowFollowUp) {
+                equipProps.follow_up = {
+                    type: "boolean",
+                    description: "Optional: set true ONLY if you plan to continue adding more restraint layers or testing on a follow-up turn ~8s later without waiting for the user.",
+                };
+            }
+
             tools.push({
                 type: "function",
                 function: {
                     name: EQUIP_ITEMS_TOOL_NAME,
                     description:
-                        "Equip one or more restraints, toys, collars, or devices on a target character (or yourself) in a single call. " +
+                        `Equip one or more restraints, toys, collars, or devices on a target character${selfNote} in a single call. ` +
                         "Specify category and optional item hint/style, plus an optional shared theme so items match. " +
                         "The addon automatically picks valid allowed BC items, handles slot layering (e.g. Mouth -> Mouth2), avoids repeating the same items, and returns the exact item names equipped.",
                     parameters: {
                         type: "object",
-                        properties: {
-                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
-                            theme: {
-                                type: "string",
-                                enum: Object.keys(ITEM_THEMES),
-                                description: "Optional material/style theme to match across equipped items (e.g. 'leather', 'latex', 'rope', 'futuristic', 'metal', 'petplay', 'plush', 'medical', 'wooden', 'chain'). If omitted, automatically matches the target's existing theme.",
-                            },
-                            intensity: {
-                                type: "string",
-                                enum: ["normal", "strict", "random"],
-                                description: "Optional extended-item option setting: 'normal' (default BC setting), 'strict' (heavier/tighter extended options when available), or 'random' (varied extended options).",
-                            },
-                            items: {
-                                type: "array",
-                                description: "One or more items to equip at once.",
-                                items: {
-                                    type: "object",
-                                    properties: {
-                                        category: {
-                                            type: "string",
-                                            enum: Object.keys(ITEM_CATEGORIES),
-                                            description: "Item category: Gags, Arms, Legs, Collars, Sensory, Body, Chastity, Toys, Devices, Furniture, Handheld.",
-                                        },
-                                        hint: {
-                                            type: "string",
-                                            description: "Optional item type, style, or exact BC name (e.g. 'ball gag', 'armbinder', 'blindfold', 'vibrating egg', 'shock collar', 'rope'). Leave empty for a fitting themed item in that category.",
-                                        },
-                                    },
-                                    required: ["category"],
-                                },
-                            },
-                            locked: {
-                                type: "boolean",
-                                description: "If true, snaps padlocks onto all lockable items equipped in this call. Defaults to false.",
-                            },
-                            lock_type: {
-                                type: "string",
-                                enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
-                                description: "Padlock type if locked=true. Defaults to MetalPadlock.",
-                            },
-                            timer_minutes: {
-                                type: "number",
-                                description: "For TimerPadlock: duration in minutes (1 to 120, e.g. 15).",
-                            },
-                            password: {
-                                type: "string",
-                                description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
-                            },
-                            hint: {
-                                type: "string",
-                                description: "For PasswordPadlock: clue or riddle displayed to the target.",
-                            },
-                            follow_up: {
-                                type: "boolean",
-                                description: "Optional: set true ONLY if you plan to continue adding more restraint layers or testing on a follow-up turn ~8s later without waiting for the user.",
-                            },
-                        },
+                        properties: equipProps,
                         required: ["target", "items"],
                     },
                 },
@@ -864,50 +873,64 @@ export class AiCharacterModule extends ModuleBase {
 
         // 2. manage_items (unified batch lock / unlock / remove / unlock_and_remove, dynamically gated by allowedActions)
         const allowedManageActions: string[] = [];
-        if (this.settings.allowedActions.restrain) allowedManageActions.push("lock");
-        if (this.settings.allowedActions.removeItem) allowedManageActions.push("unlock", "remove", "unlock_and_remove");
+        const canLock = !!this.settings.allowedActions.restrain;
+        const canRemove = !!this.settings.allowedActions.removeItem;
+        if (canLock) allowedManageActions.push("lock");
+        if (canRemove) allowedManageActions.push("unlock", "remove", "unlock_and_remove");
 
         if (allowedManageActions.length > 0) {
+            const actionDescs: string[] = [];
+            if (canLock) actionDescs.push("'lock' snaps padlocks onto worn items");
+            if (canRemove) actionDescs.push("'unlock' ONLY removes padlocks (items remain worn); 'remove' takes off unlocked worn items; 'unlock_and_remove' unlocks padlocks and removes the items completely");
+
+            const manageProps: Record<string, any> = {
+                target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                action: {
+                    type: "string",
+                    enum: allowedManageActions,
+                    description: `${actionDescs.join("; ")}.`,
+                },
+                items: {
+                    type: "array",
+                    description: "List of item names, BC slots (e.g. 'ItemArms'), categories (e.g. 'Gags'), or ['all'].",
+                    items: { type: "string" },
+                },
+            };
+            if (canLock) {
+                manageProps.lock_type = {
+                    type: "string",
+                    enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
+                    description: "For action='lock': padlock type. Defaults to MetalPadlock.",
+                };
+                manageProps.timer_minutes = {
+                    type: "number",
+                    description: "For TimerPadlock: duration in minutes (1 to 120).",
+                };
+                manageProps.password = {
+                    type: "string",
+                    description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
+                };
+                manageProps.hint = {
+                    type: "string",
+                    description: "For PasswordPadlock: clue or riddle shown to the target.",
+                };
+            }
+
+            const unlockNote = canRemove
+                ? "IMPORTANT: 'unlock' ONLY opens the padlock (the restraint STAYS WORN); use 'remove' to take off unlocked items, or 'unlock_and_remove' to unlock padlocks AND take the items off in one call. "
+                : "";
+
             tools.push({
                 type: "function",
                 function: {
                     name: MANAGE_ITEMS_TOOL_NAME,
                     description:
-                        "Manipulate one or more currently worn items on a character (or yourself) in a single call. " +
-                        "IMPORTANT: 'unlock' ONLY opens the padlock (the restraint STAYS WORN); use 'remove' to take off unlocked items, or 'unlock_and_remove' to unlock padlocks AND take the items off in one call. " +
+                        `Manipulate one or more currently worn items on a character${selfNote} in a single call. ` +
+                        unlockNote +
                         "Target items by exact item name from [CURRENT ROOM STATE], BC slot name (e.g. 'ItemArms', 'ItemMouth'), category name (e.g. 'Gags', 'Arms'), or 'all'.",
                     parameters: {
                         type: "object",
-                        properties: {
-                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
-                            action: {
-                                type: "string",
-                                enum: allowedManageActions,
-                                description: "'lock' snaps padlocks onto worn items; 'unlock' ONLY removes padlocks (items remain worn); 'remove' takes off unlocked worn items; 'unlock_and_remove' unlocks padlocks and removes the items completely.",
-                            },
-                            items: {
-                                type: "array",
-                                description: "List of item names, BC slots (e.g. 'ItemArms'), categories (e.g. 'Gags'), or ['all'].",
-                                items: { type: "string" },
-                            },
-                            lock_type: {
-                                type: "string",
-                                enum: ["MetalPadlock", "TimerPadlock", "PasswordPadlock"],
-                                description: "For action='lock': padlock type. Defaults to MetalPadlock.",
-                            },
-                            timer_minutes: {
-                                type: "number",
-                                description: "For TimerPadlock: duration in minutes (1 to 120).",
-                            },
-                            password: {
-                                type: "string",
-                                description: "For PasswordPadlock: secret alphanumeric code (max 10 chars).",
-                            },
-                            hint: {
-                                type: "string",
-                                description: "For PasswordPadlock: clue or riddle shown to the target.",
-                            },
-                        },
+                        properties: manageProps,
                         required: ["target", "action", "items"],
                     },
                 },
@@ -921,19 +944,20 @@ export class AiCharacterModule extends ModuleBase {
                 function: {
                     name: CONFIGURE_ITEM_TOOL_NAME,
                     description:
-                        "Adjust options/settings on an already-worn [Config: ...] extended item (e.g. modular chastity belts, armbinder suits, gags, blindfolds). " +
-                        "Pass `setting: 'list'` if you want to inspect the exact available modules and options on a complex item first.",
+                        `Adjust options or punishment rules on an already-worn [Config: ...] extended item on a character${selfNote} (e.g. modular chastity belts, armbinder suits, training belts, shock collars, gags, blindfolds). ` +
+                        "Supports module/type options AND collar/belt punishment rules (PunishStruggle, PunishStruggleOther, PunishOrgasm, PunishSpeech, PunishProhibitedSpeech, PunishRequiredSpeech, PunishStandup, PunishActivity, AutoPunish, PunishRequiredSpeechWord, PunishProhibitedSpeechWords). " +
+                        "Pass `setting: 'list'` first on unfamiliar modular/typed items to silently inspect all exact modules, options, and punishment rules (not posted to chat).",
                     parameters: {
                         type: "object",
                         properties: {
                             target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
                             item: {
                                 type: "string",
-                                description: "Item name, BC slot (e.g. 'ItemPelvis', 'ItemArms'), or category (e.g. 'Chastity', 'Gags') of the worn extended item.",
+                                description: "Item name, BC slot (e.g. 'ItemPelvis', 'ItemArms', 'ItemNeckAccessories'), or category (e.g. 'Chastity', 'Devices', 'Gags') of the worn extended item.",
                             },
                             setting: {
                                 type: "string",
-                                description: "Desired option(s) (e.g. 'closed', 'open', 'tight', 'Crotch Panel: Closed, Arms: Locked', 'random') or 'list' to see all valid modules & options.",
+                                description: "Desired option(s) or punishment rule(s) (e.g. 'closed', 'Crotch Panel: Closed, PunishOrgasm: on', 'PunishStruggle: on, AutoPunish: high', 'PunishRequiredSpeechWord: Mistress', 'random', or 'list').",
                             },
                         },
                         required: ["target", "item", "setting"],
@@ -948,7 +972,7 @@ export class AiCharacterModule extends ModuleBase {
                 type: "function",
                 function: {
                     name: SET_POSE_TOOL_NAME,
-                    description: "Change a character's (or your own) physical posture/pose in BC.",
+                    description: `Change a character's${allowSelfTarget ? " (or your own)" : ""} physical posture/pose in BC.`,
                     parameters: {
                         type: "object",
                         properties: {
@@ -971,7 +995,7 @@ export class AiCharacterModule extends ModuleBase {
                 type: "function",
                 function: {
                     name: STRIP_CHARACTER_TOOL_NAME,
-                    description: "Strip clothes from a character (or yourself) down to underwear or naked, OR restore clothes that were stripped earlier in this room.",
+                    description: `Strip clothes from a character${selfNote} down to underwear or naked, OR restore clothes that were stripped earlier in this room.`,
                     parameters: {
                         type: "object",
                         properties: {
@@ -1020,7 +1044,7 @@ export class AiCharacterModule extends ModuleBase {
                 function: {
                     name: DRESS_OUTFIT_TOOL_NAME,
                     description:
-                        "[EXPERIMENTAL] Dress a character (or yourself) in a styled clothing outfit using freeform style keywords (e.g. 'maid', 'latex', 'lace', 'school', 'nurse', 'goth', 'futuristic', 'kimono', 'casual'). " +
+                        `[EXPERIMENTAL] Dress a character${selfNote} in a styled clothing outfit using freeform style keywords (e.g. 'maid', 'latex', 'lace', 'school', 'nurse', 'goth', 'futuristic', 'kimono', 'casual'). ` +
                         "Automatically saves their previous clothes so `strip_character(layer: 'restore')` can bring them back.",
                     parameters: {
                         type: "object",
@@ -1048,7 +1072,7 @@ export class AiCharacterModule extends ModuleBase {
                 type: "function",
                 function: {
                     name: INTERACT_DEVICE_TOOL_NAME,
-                    description: "Trigger a shock on a worn [Shockable] device, adjust shock voltage level, or change vibration levels on worn vibrators.",
+                    description: "Trigger a shock on a worn [Shockable] device, adjust shock voltage level, or change vibration levels on worn [Vibrating: ...] / [Vibrator: ...] items.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -1084,40 +1108,59 @@ export class AiCharacterModule extends ModuleBase {
             if (allowIntimate) {
                 actionEnum.push(...INTIMATE_ACTION_NAMES);
             }
+
+            const kindParts: string[] = [];
+            if (allowActivities) kindParts.push("hand/body actions and handheld-object actions (whip/cane/crop/paddle/flogger/feather/candle)");
+            if (allowIntimate) kindParts.push("intimate/sexual activities (including wand/dildo when applicable)");
+            const performSelfNote = allowSelfTarget
+                ? (allowActivities ? " (or yourself, e.g. StruggleArms, StruggleLegs, MoanGag, Wiggle, self-touch)" : " (or yourself)")
+                : "";
+            const hintExamples: string[] = [];
+            if (allowActivities) hintExamples.push("'whip'", "'cane'", "'riding crop'", "'paddle'", "'flogger'", "'feather'", "'candle'", "'cattle prod'");
+            if (allowIntimate) hintExamples.push("'wand'", "'dildo'");
+            const actionKindLabel = allowActivities && allowIntimate
+                ? "physical or intimate"
+                : allowActivities
+                    ? "physical"
+                    : "intimate";
+
+            const performProps: Record<string, any> = {
+                target: {
+                    type: "number",
+                    description: allTargetDesc,
+                    enum: allTargetEnum,
+                },
+                action: {
+                    type: "string",
+                    enum: actionEnum,
+                },
+                item_hint: {
+                    type: "string",
+                    description: `Optional specific handheld item hint (e.g. ${hintExamples.join(", ")}).`,
+                },
+                body_part: {
+                    type: "string",
+                    enum: ["Head", "Neck", "Arms", "Torso", "Breasts", "Butt", "Vulva", "Legs", "Feet"],
+                    description: "Optional target body zone for the activity.",
+                },
+            };
+            if (allowFollowUp) {
+                performProps.follow_up = {
+                    type: "boolean",
+                    description: "Optional: set true ONLY for continuous multi-beat actions to trigger an automatic follow-up turn ~8s later.",
+                };
+            }
+
             tools.push({
                 type: "function",
                 function: {
                     name: PERFORM_ACTION_TOOL_NAME,
                     description:
-                        "Perform a physical or intimate BC activity on another character (or yourself, e.g. StruggleArms, StruggleLegs, MoanGag, Wiggle, self-touch) — " +
-                        "hand/body actions, handheld-object actions (whip/cane/crop/paddle/flogger/feather/candle/wand/dildo), and intimate/sexual activities. " +
+                        `Perform a ${actionKindLabel} BC activity on another character${performSelfNote} — ${kindParts.join(" and ")}. ` +
                         "For handheld-object activities, the addon automatically equips a matching owned item in your hand and runs BC's native activity.",
                     parameters: {
                         type: "object",
-                        properties: {
-                            target: {
-                                type: "number",
-                                description: allTargetDesc,
-                                enum: allTargetEnum,
-                            },
-                            action: {
-                                type: "string",
-                                enum: actionEnum,
-                            },
-                            item_hint: {
-                                type: "string",
-                                description: "Optional specific handheld item hint (e.g. 'whip', 'cane', 'riding crop', 'paddle', 'flogger', 'feather', 'candle', 'wand', 'dildo', 'cattle prod').",
-                            },
-                            body_part: {
-                                type: "string",
-                                enum: ["Head", "Neck", "Arms", "Torso", "Breasts", "Butt", "Vulva", "Legs", "Feet"],
-                                description: "Optional target body zone for the activity.",
-                            },
-                            follow_up: {
-                                type: "boolean",
-                                description: "Optional: set true ONLY for continuous multi-beat actions (e.g. ongoing intimate/sexual stimulation building arousal, or counted discipline) to trigger an automatic follow-up turn ~8s later.",
-                            },
-                        },
+                        properties: performProps,
                         required: ["target", "action"],
                     },
                 },
@@ -1131,7 +1174,7 @@ export class AiCharacterModule extends ModuleBase {
                 name: SET_EXPRESSION_TOOL_NAME,
                 description:
                     "Update your own avatar's facial expression, blush, or tears/drool in BC to visually match your mood or reaction. " +
-                    "Use a `mood` preset for quick full-face expressions, and optionally override `blush`, `eyes`, `mouth`, `eyebrows`, or `fluids`.",
+                    "Use a `mood` preset for quick full-face expressions, and optionally override `blush` or `fluids`.",
                 parameters: {
                     type: "object",
                     properties: {
@@ -1156,7 +1199,7 @@ export class AiCharacterModule extends ModuleBase {
         });
 
         // 8. attempt_escape (when selfTarget is enabled — struggle against worn restraints or guess PasswordPadlock)
-        if (this.settings.allowedActions.selfTarget !== false) {
+        if (allowSelfTarget) {
             tools.push({
                 type: "function",
                 function: {
@@ -1521,40 +1564,92 @@ export class AiCharacterModule extends ModuleBase {
 
     // Static system prompt (no dynamic room state) so OpenRouter/DeepSeek can cache it across turns.
     private buildSystemPrompt(hasTools: boolean): string {
+        const allowRestrain = !!this.settings.allowedActions.restrain;
+        const allowRemove = !!this.settings.allowedActions.removeItem;
+        const allowDevices = this.settings.allowedActions.devices !== false;
+        const allowActivities = this.settings.allowedActions.activities !== false;
         const allowIntimate = this.settings.allowedActions.intimate !== false;
         const allowSelfTarget = this.settings.allowedActions.selfTarget !== false;
+        const allowWardrobe = this.settings.allowedActions.wardrobe === true && getNamedPlayerWardrobeSlots().length > 0;
+        const allowDressOutfit = this.settings.allowedActions.dressOutfit === true;
+        const hasItemAwareness = this.settings.awareOfItems || allowRestrain || allowRemove;
 
-        const intimateNote = allowIntimate
-            ? " Intimate activities (like `Grope`, `Rub`, `MasturbateHand`, `MasturbateTongue`, `PenetrateSlow`/`Fast`, `MasturbateItem`, `PenetrateItem`) require the target zone to be uncovered/unblocked (strip first if needed)."
+        const mechanicsLines = [
+            "# Bondage Club Mechanics",
+            "- Gagging & speech: When YOU are gagged, BC automatically muffles your spoken words while keeping *emotes* readable — speak normally (BC garbles it) and use *emotes* for body language. When another player is gagged, their chat arrives garbled.",
+            "- Sensory, mobility & whispers: Respect your state in [CURRENT ROOM STATE] (when present). If YOU are blindfolded, don't describe visual details; if YOU are deafened, treat spoken chat as muffled or unheard and rely on *emotes*/touch. Likewise, when another player is deafened (`Hearing: Completely deaf` / `Muffled`), BC muffles spoken words on their screen while *emotes* stay readable. Strict arm restraints (`Block`) prevent using hands to equip/remove/lock/adjust items or touch others, and `Furniture` / leg bounds limit posture changes (unlike `CuffedArms`, which still allows limited movement). Messages prefixed `(whisper) Name:` are private to you and that speaker, and your replies return as private whispers.",
+            "- Medium visibility & physics: BC plays out through turn-by-turn text chat, poses, items, locks, and arousal stats — performed actions and touches are announced in room chat (not hidden), and characters have no real-time balance, flinch, or stillness physics.",
+        ];
+        if (hasItemAwareness) {
+            mechanicsLines.push(
+                "- Item blocking, layering, locks & punishment rules: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). Mouth restraints stack up to 3 layers, and `Furniture` items immobilize the target. Locked items (`[Locked: ...]`) must be unlocked before removal or `configure_item` changes: `MetalPadlock` stays until unlocked manually, `PasswordPadlock` shows a `Hint` and unlocks on the matching code, and `TimerPadlock` counts down (`min left`) and auto-unlocks on expiry. Active `[Config: ... Rules: ...]` on worn collars/belts (e.g. `RequiredWord`, `ProhibitedWords`, `PunishStruggle`, `PunishOrgasm`) enforce real BC punishments when triggered."
+            );
+        }
+
+        const devicePrefix = allowDevices
+            ? "`interact_device('shock')` requires a worn [Shockable] item (`Devices`), and `vibe_*` requires a worn vibrator (`Toys`). "
             : "";
+        const intimateNote = allowIntimate
+            ? " Intimate activities (e.g. `Grope`, `Rub`, `MasturbateHand`, `MasturbateTongue`, `PenetrateSlow`/`Fast`, `MasturbateItem`, `PenetrateItem`) require the target zone to be uncovered/unblocked (strip first if needed)."
+            : "";
+        mechanicsLines.push(
+            `- Devices & arousal: ${devicePrefix}Vibrators and physical activities build arousal; \`Chaste\` denies climax and access.${intimateNote} Watch arousal % and \`[Arousal event]\` orgasm notifications to react naturally.`
+        );
 
         const parts = [
             BASE_SYSTEM_PROMPT,
             `# Identity\nYour character's name is ${getNameOrNickname(Player)} (Member #${Player.MemberNumber}).`,
-            "# Bondage Club Mechanics\n" +
-            "- Gagging & speech: When YOU are gagged, BC automatically muffles your spoken words while keeping *emotes* readable — speak normally (BC garbles it) and use *emotes* for body language. When another player is gagged, their chat arrives garbled.\n" +
-            "- Physical & sensory limits: Respect your own state in [CURRENT ROOM STATE]. If YOU are blindfolded, don't describe visual details; if YOUR arms are bound, you cannot use your hands to equip/remove/lock items or touch others.\n" +
-            "- Item blocking & layering: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). When batch-equipping, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Mouth restraints can stack up to 3 layers; `Furniture` items (cages, crosses, kennels) immobilize the target.\n" +
-            `- Devices & arousal: \`interact_device('shock')\` requires a worn [Shockable] item (e.g. \`Devices\` with hint 'shock collar'); \`vibe_*\` requires a worn vibrator (\`Toys\`). Vibrators and physical activities build arousal; \`Chaste\` denies climax and access.${intimateNote} Watch arousal % and \`[Arousal event]\` orgasm notifications to react naturally.`,
+            mechanicsLines.join("\n"),
         ];
 
         if (hasTools) {
+            const chainExample = allowRestrain
+                ? " (e.g. `configure_item(..., setting: 'list')` -> apply settings)"
+                : "";
             const toolLines = [
                 "# Actions & Tools",
-                "- Mechanical actions (equipping, locking, unlocking, removing items, posing, stripping, shocking, adjusting vibrators, physical activities) MUST be performed via the provided JSON tools — describing them in text does nothing in BC.",
-                "- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may call multiple tools or batch multiple items in one turn. After BC executes them, you will receive the exact results and then write your in-character reply matching what actually succeeded or failed.",
+                "- Mechanical actions (using only the enabled JSON tools provided) MUST be performed via tool calls — describing an action in text alone does nothing in BC.",
+                `- Execute-Then-Speak: when calling tools, emit ONLY the tool call(s) with no chat text. You may batch multiple tools or chain up to 2 sequential tool rounds${chainExample} before writing your in-character reply matching what actually succeeded or failed.`,
                 "- Chat-only turns: if no mechanical action is needed, reply directly in character with no tool calls.",
-                "- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`. Remember: `unlock` ONLY removes the padlock (the item stays on); use `remove` (for unlocked items) or `unlock_and_remove` (for locked items) to actually take an item off. Leave `locked: false` by default unless you intentionally want to lock items.",
-                "- For `equip_items`, use a shared `theme` when applying multiple restraints so they match (or omit `theme` to match existing items). Use `hint` only when you want a specific type/style.",
-                allowSelfTarget
-                    ? "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions, `attempt_escape` to genuinely try struggling out of unlocked restraints or guess a `PasswordPadlock` hint, and `perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)."
-                    : "- Use `set_expression` to match your avatar's face and blush to strong emotions or reactions.",
             ];
+            if (hasItemAwareness) {
+                toolLines.push("- Check [CURRENT ROOM STATE] before acting: worn items are shown as `[SlotName] Item Name [Flags]`.");
+            }
+            if (allowRestrain) {
+                toolLines.push(
+                    "- For `equip_items`, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Use a shared `theme` so items match (or omit `theme` to match existing gear); use `hint` only for a specific style. Leave `locked: false` by default unless locking intentionally; when locking, choose the padlock that fits (`MetalPadlock` for manual/earned release, `PasswordPadlock` for a solvable code/riddle, or `TimerPadlock` for auto-expiring timed endurance).",
+                    "- For `configure_item`, adjust `[Config: ...]` options or collar/belt `Rules:` on already-worn extended items; on unfamiliar modular/typed items (e.g. modular chastity belts, armbinder suits), call `setting: 'list'` silently first instead of guessing."
+                );
+            }
+            if (allowRemove) {
+                toolLines.push("- Remember: `unlock` ONLY removes the padlock (the restraint STAYS WORN); use `remove` (for unlocked items) or `unlock_and_remove` (for locked items) to actually take an item off.");
+            }
+            if (allowWardrobe || allowDressOutfit) {
+                const outfitNotes: string[] = [];
+                if (allowWardrobe) outfitNotes.push("`load_wardrobe_outfit` switches YOUR OWN saved BC Wardrobe outfit");
+                if (allowDressOutfit) outfitNotes.push("`dress_outfit` dresses a target in freeform styled clothing and saves prior clothes for `strip_character(layer: 'restore')`");
+                toolLines.push(`- Clothing presets: ${outfitNotes.join("; ")}.`);
+            }
+
+            const exprParts = ["Use `set_expression` to match your avatar's face and blush to strong emotions or reactions"];
             if (allowSelfTarget) {
-                toolLines.push("- You may target yourself (marked YOU) for poses, stripping, devices, and self-item actions when appropriate.");
+                exprParts.push("`attempt_escape` to genuinely try struggling out of restraints or guess a `PasswordPadlock` hint");
+                if (allowActivities) {
+                    exprParts.push("`perform_action` on yourself when bound/gagged (`StruggleArms`, `MoanGag`, `Wiggle`)");
+                }
+            }
+            toolLines.push(`- ${exprParts.length === 1 ? exprParts[0] : `${exprParts.slice(0, -1).join(", ")}, and ${exprParts[exprParts.length - 1]}`}.`);
+
+            if (allowSelfTarget) {
+                toolLines.push("- You may target yourself (marked YOU) with enabled tools when appropriate.");
             }
             if (this.settings.followUpEnabled !== false) {
-                toolLines.push(`- Continuous follow-up turns: By default, wait for the other player to reply after each turn. ONLY when the scene genuinely calls for immediate continuous pacing without waiting (such as continuous intimate/sexual stimulation building toward climax, multi-turn restraint layering across \`Open restraint slots\`, or rapid counted discipline), pass \`follow_up: true\` or end your reply with \`${CONTINUE_TOKEN}\` to take another beat ~8s later (automatically capped at ${MAX_CONSECUTIVE_FOLLOWUPS} beats).`);
+                const followUpExamples: string[] = [];
+                if (allowIntimate) followUpExamples.push("continuous intimate/sexual stimulation building toward climax");
+                if (allowRestrain && hasItemAwareness) followUpExamples.push("multi-turn restraint layering across `Open restraint slots`");
+                if (allowActivities) followUpExamples.push("rapid counted discipline");
+                const exampleText = followUpExamples.length > 0 ? followUpExamples.join(", or ") : "multi-beat continuous actions";
+                toolLines.push(`- Continuous follow-up turns: By default, wait for the other player to reply after each turn. ONLY when the scene genuinely calls for immediate continuous pacing without waiting (such as ${exampleText}), pass \`follow_up: true\` or end your reply with \`${CONTINUE_TOKEN}\` to take another beat ~8s later (automatically capped at ${MAX_CONSECUTIVE_FOLLOWUPS} beats).`);
             }
             parts.push(toolLines.join("\n"));
         }
@@ -1564,7 +1659,12 @@ export class AiCharacterModule extends ModuleBase {
             parts.push(
                 `# Audience\n` +
                 `You only respond to these allowed players: ${names}. Ignore requests from anyone else.\n` +
-                `Some messages from allowed players may be directed at someone else in the room; if a message is clearly not for you, reply with exactly ${NO_REPLY_TOKEN} and nothing else.`
+                `If a message is clearly directed at someone else (or on an idle tick with nothing natural to do), reply with exactly ${NO_REPLY_TOKEN} and nothing else.`
+            );
+        } else {
+            parts.push(
+                `# Audience\n` +
+                `In multi-person rooms, if a message is clearly directed at someone else (or on an idle tick with nothing natural to do), reply with exactly ${NO_REPLY_TOKEN} and nothing else.`
             );
         }
 
@@ -1656,7 +1756,7 @@ export class AiCharacterModule extends ModuleBase {
         this.logTriggerEvent("Triggered manual Debug Idle tick");
         this.lastRoomActivityTime = Date.now();
         this.generateReply(
-            `[Idle tick: The room has been quiet for a while. You may take initiative in character — speak, emote, react to your current restraints/arousal, or perform an appropriate action. If there is nothing natural to do right now, reply with ${NO_REPLY_TOKEN}.]`,
+            IDLE_TICK_PROMPT,
             undefined,
             undefined,
             true
@@ -1793,7 +1893,7 @@ export class AiCharacterModule extends ModuleBase {
 
         const activePersona = this.settings.characters.find(c => c.id === this.settings.activeCharacterId);
 
-        // 1. Nickname title ("title + original nickname/Name")
+        // 1. Persona nickname override (replaces full nickname while active; reverts when off/cleared)
         const title = (activePersona?.nicknameTitle ?? "").trim();
         if (title.length > 0) {
             if (!backup.hasNicknameBackup) {
@@ -1801,9 +1901,7 @@ export class AiCharacterModule extends ModuleBase {
                 backup.hasNicknameBackup = true;
                 backupChanged = true;
             }
-            const baseName = (backup.originalNickname.trim() || Player.Name || "").trim();
-            const combined = baseName ? `${title} ${baseName}` : title;
-            const targetNick = combined.slice(0, 20).trim();
+            const targetNick = title.slice(0, 20).trim();
             if ((Player.Nickname || "") !== targetNick) {
                 this.applyNicknameSafely(targetNick);
             }
@@ -1906,7 +2004,7 @@ export class AiCharacterModule extends ModuleBase {
         try {
             const prompt =
                 "Update the brief roleplay scene summary below using the newly archived chat lines. " +
-                "Keep ONLY key ongoing facts: established dynamic/titles, active games/dares/scores, promises, and major events. " +
+                "Keep ONLY key ongoing facts: established dynamic/titles, active rules/punishments/dares/scores, negotiated limits, promises, and major events. " +
                 "Output 2-4 concise bullet points (max ~60 words total), plain text only.";
             const userInput = this.sceneSummary
                 ? `Existing summary:\n${this.sceneSummary}\n\nNewly archived lines:\n${droppedLines.join("\n")}`

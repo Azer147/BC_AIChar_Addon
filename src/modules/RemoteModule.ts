@@ -4,6 +4,8 @@ import { BC_SDK } from "..";
 import { CoreSettings } from "@/models/CoreSettings";
 import { GuiMainView } from "@/gui/GuiMainView";
 import { ChatColor, getNameOrNicknameByMemberNumber, sendLocalMessage } from "@/utility/utility";
+import ModuleManager from "@/utility/ModuleManager";
+import type { AiCharacterModule } from "./AiCharacterModule";
 
 export interface AICharDataRequest<T = any> {
     reqId: number;
@@ -186,10 +188,22 @@ export class RemoteModule extends ModuleBase {
                         // TODO: send back only to req sender ?
                         RemoteModule.boradcastAICharSettings(false, msg.req_id);
                         break;
-                    case "apply_settings":
-                        StorageManager.applyExternalSettingsToPlayer(data.Sender, msg.newSettings);
-                        sendLocalMessage("AI Character Mod Settings has been changed by " + getNameOrNicknameByMemberNumber(data.Sender), ChatColor.Orange);
+                    case "apply_settings": {
+                        const result = StorageManager.applyExternalSettingsToPlayer(data.Sender, msg.newSettings);
+                        if (result.applied) {
+                            if (result.aiChanged) {
+                                const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                                if (result.activePersonaChanged) {
+                                    ai?.clearSessionHistory();
+                                }
+                                ai?.syncPersonaOverrides();
+                            }
+                            GuiMainView.doFullUpdate(Player);
+                            RemoteModule.boradcastAICharSettings(false);
+                            sendLocalMessage("AI Character Mod Settings have been updated by " + getNameOrNicknameByMemberNumber(data.Sender), ChatColor.Orange);
+                        }
                         break;
+                    }
                 }
             }
         }

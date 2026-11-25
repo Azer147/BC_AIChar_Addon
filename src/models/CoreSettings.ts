@@ -12,8 +12,8 @@ export interface CoreSettings {
 }
 
 // The subset of CoreSettings that is safe to broadcast to other characters in the room.
-// AiCharacterModule (API key, model, prompt) is deliberately excluded - see RemoteModule.boradcastAtbSettings.
-export type PublicCoreSettings = Omit<CoreSettings, "AiCharacterModule">;
+// Sensitive fields (OpenRouter apiKey and local personaBackup) are stripped in StorageManager.getPublicSettings().
+export type PublicCoreSettings = CoreSettings;
 
 export const DefaultCoreSettings: CoreSettings = {
     Enable: true,

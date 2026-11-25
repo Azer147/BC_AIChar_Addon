@@ -104,7 +104,12 @@ export class GeneralModule extends ModuleBase {
                 }
 
                 // Fallback: open remote access UI for named player
-                const C: OtherCharacter | undefined = ChatRoomCharacter.find(c => c.Name.toLowerCase() == sub) as OtherCharacter;
+                const targetQuery = parsed.join(" ").trim().toLowerCase();
+                const C: OtherCharacter | undefined = ChatRoomCharacter.find(c =>
+                    c.Name.toLowerCase() === targetQuery ||
+                    (c.Nickname && c.Nickname.toLowerCase() === targetQuery) ||
+                    c.Name.toLowerCase() === sub
+                ) as OtherCharacter;
                 if (C && C.MemberNumber) {
                     if (!C.IsPlayer()) {
                         GuiMainView.toggleUi(C);

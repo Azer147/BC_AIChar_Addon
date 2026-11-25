@@ -22,20 +22,71 @@ export default class StorageManager {
         return StorageManager.globalSettings.AiCharacterModule;
     }
 
-    // Deliberately excludes AiCharacterModule (API key, model, prompt) - never broadcast that to the room.
+    private static deepClone<T>(value: T): T {
+        return JSON.parse(JSON.stringify(value)) as T;
+    }
+
+    // Returns a deep-cloned settings object safe to broadcast to other room characters.
+    // Deliberately strips OpenRouter `apiKey` and player-local `personaBackup`.
     static getPublicSettings(): PublicCoreSettings {
+        const aiCopy = StorageManager.deepClone(this.getAiCharacterSettings());
+        aiCopy.apiKey = "";
+        aiCopy.personaBackup = StorageManager.deepClone(DefaultAiCharacterSettings.personaBackup);
+
         const publicSettings: PublicCoreSettings = {
             Enable: this.getGlobalEnable(),
             Version: getAICharVersion(),
-            GeneralModule: this.getGeneralSettings(),
-            RemoteAccessSettings: this.getRemoteAccessSettings()
-        }
+            GeneralModule: StorageManager.deepClone(this.getGeneralSettings()),
+            RemoteAccessSettings: StorageManager.deepClone(this.getRemoteAccessSettings()),
+            AiCharacterModule: aiCopy,
+        };
         return publicSettings;
     }
 
-    // Save Player settings
+    private static getLocalApiKeyStorageKey(): string {
+        const memberId = typeof Player !== "undefined" && Player?.MemberNumber !== undefined
+            ? String(Player.MemberNumber)
+            : "default";
+        return `aichar_openrouter_api_key_${memberId}`;
+    }
+
+    private static loadLocalApiKey(): string {
+        try {
+            if (typeof window !== "undefined" && window.localStorage) {
+                return (window.localStorage.getItem(StorageManager.getLocalApiKeyStorageKey()) ?? "").trim();
+            }
+        } catch (err) {
+            console.warn("AIChar: Failed to read local API key from localStorage:", err);
+        }
+        return "";
+    }
+
+    private static saveLocalApiKey(apiKey: string): void {
+        try {
+            if (typeof window !== "undefined" && window.localStorage) {
+                const key = StorageManager.getLocalApiKeyStorageKey();
+                const trimmed = (apiKey || "").trim();
+                if (trimmed) {
+                    window.localStorage.setItem(key, trimmed);
+                } else {
+                    window.localStorage.removeItem(key);
+                }
+            }
+        } catch (err) {
+            console.warn("AIChar: Failed to save local API key to localStorage:", err);
+        }
+    }
+
+    // Save Player settings (API key stays strictly in local browser storage, never sent to BC server)
     static saveSettings() {
-        Player.ExtensionSettings.AIChar = LZString.compressToBase64(JSON.stringify(Player.AIChar));
+        const currentApiKey = Player.AIChar?.AiCharacterModule?.apiKey ?? "";
+        StorageManager.saveLocalApiKey(currentApiKey);
+
+        const cloudPayload = StorageManager.deepClone(Player.AIChar);
+        if (cloudPayload?.AiCharacterModule) {
+            cloudPayload.AiCharacterModule.apiKey = "";
+        }
+        Player.ExtensionSettings.AIChar = LZString.compressToBase64(JSON.stringify(cloudPayload));
         ServerPlayerExtensionSettingsSync("AIChar");
     }
 
@@ -49,11 +100,24 @@ export default class StorageManager {
             }
         }
 
+        const legacyCloudApiKey = typeof parsedData?.AiCharacterModule?.apiKey === "string"
+            ? parsedData.AiCharacterModule.apiKey.trim()
+            : "";
+
         parsedData = StorageManager.newVersionMigration(parsedData);
         StorageManager.globalSettings = StorageManager.cleanSavedData(parsedData);
 
+        const localApiKey = StorageManager.loadLocalApiKey();
+        if (localApiKey) {
+            StorageManager.globalSettings.AiCharacterModule.apiKey = localApiKey;
+        } else if (legacyCloudApiKey) {
+            // Migrate legacy cloud key into localStorage; saveSettings() below strips it from ExtensionSettings.
+            StorageManager.globalSettings.AiCharacterModule.apiKey = legacyCloudApiKey;
+            StorageManager.saveLocalApiKey(legacyCloudApiKey);
+        }
+
         Player.AIChar = StorageManager.globalSettings;
-        StorageManager.saveSettings(); // Save immediately to clean up any old/corrupted data
+        StorageManager.saveSettings(); // Save immediately to clean up any old/corrupted data and scrub legacy server key
     }
 
     static resetSettings() {
@@ -103,32 +167,68 @@ export default class StorageManager {
         return baseSettings;
     }
 
-    // Apply settings received, use mergeSettings
-    // Also prevent applying internal settings that shouldn't modified from an external source
-    public static applyExternalSettingsToPlayer(sender: number, newSettings: CoreSettings) {
-        // Ignore all internal fields that shouldn't be changed
-        const ignoredKeys = Object.assign([], allInternalfields);
-
-        // Ignore everything sender does not have access based on RemoteAccessSettings
+    // Apply settings received from an external sender, enforcing RemoteAccessSettings permissions
+    // and keeping private local fields (apiKey, personaBackup, GeneralModule) untouched.
+    public static applyExternalSettingsToPlayer(
+        sender: number,
+        newSettings: CoreSettings
+    ): { applied: boolean; aiChanged: boolean; activePersonaChanged: boolean } {
         const remoteAccessSettings = StorageManager.getRemoteAccessSettings();
-        if (remoteAccessSettings) {
-            if (!isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.remoteAccessSettingsPermission)) {
-                ignoredKeys.push("RemoteAccessSettings");
-            }
-
-            // TODO
-            /*if (!isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.harshSettingsPermission)) {
-                ignoredKeys.push("");
-            }
-            if (!isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.lockSettingsPermission)) {
-                ignoredKeys.push("");
-            }
-            if (!isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.fullLockSettingsPermission)) {
-                ignoredKeys.push("");
-            }*/
+        if (!remoteAccessSettings?.enable) {
+            return { applied: false, aiChanged: false, activePersonaChanged: false };
         }
 
-        StorageManager.mergeSettings(StorageManager.globalSettings, newSettings, allInternalfields);
+        const ignoredKeys: string[] = [...allInternalfields, "GeneralModule"];
+        const canEditRemote = isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.remoteAccessSettingsPermission);
+        const canEditAi = isCharHaveRemoteAccessOnTarget(sender, Player, remoteAccessSettings.aiSettingsPermission);
+
+        if (!canEditRemote) {
+            ignoredKeys.push("RemoteAccessSettings");
+        }
+        if (!canEditAi) {
+            ignoredKeys.push("AiCharacterModule");
+        }
+
+        if (!canEditRemote && !canEditAi) {
+            return { applied: false, aiChanged: false, activePersonaChanged: false };
+        }
+
+        const ai = StorageManager.globalSettings.AiCharacterModule;
+        const prevActiveCharId = ai.activeCharacterId;
+
+        StorageManager.mergeSettings(StorageManager.globalSettings, newSettings, ignoredKeys);
+
+        if (canEditAi) {
+            // Sanitize characters list & enforce invariants so remote input can never corrupt state
+            if (!Array.isArray(ai.characters) || ai.characters.length === 0) {
+                ai.characters = StorageManager.deepClone(DefaultAiCharacterSettings.characters);
+            } else {
+                const cleaned = ai.characters
+                    .filter(c => c && typeof c === "object" && typeof c.id === "string" && c.id.trim().length > 0)
+                    .map(c => ({
+                        id: c.id.trim(),
+                        name: typeof c.name === "string" && c.name.trim() ? c.name.trim() : "Persona",
+                        characterPrompt: typeof c.characterPrompt === "string" ? c.characterPrompt : "",
+                        nicknameTitle: typeof c.nicknameTitle === "string" ? c.nicknameTitle.slice(0, 20).trim() : "",
+                        wardrobeOutfit: typeof c.wardrobeOutfit === "string" ? c.wardrobeOutfit : "",
+                    }));
+                ai.characters = cleaned.length > 0
+                    ? cleaned
+                    : StorageManager.deepClone(DefaultAiCharacterSettings.characters);
+            }
+
+            if (!ai.characters.some(c => c.id === ai.activeCharacterId)) {
+                ai.activeCharacterId = ai.characters[0].id;
+            }
+            ai.idleIntervalSeconds = Math.min(600, Math.max(30, Math.round(Number(ai.idleIntervalSeconds) || 90)));
+        }
+
+        StorageManager.saveSettings();
+        return {
+            applied: true,
+            aiChanged: canEditAi,
+            activePersonaChanged: canEditAi && prevActiveCharId !== ai.activeCharacterId,
+        };
     }
 
     // Apply newData to target, without changing any reference.
@@ -148,7 +248,6 @@ export default class StorageManager {
                 }
                 // ignore ignoredKeys
                 if (ignoredKeys && ignoredKeys.length > 0 && ignoredKeys.includes(key)) {
-                    console.log("AIChar: DEBUG: mergeSettings: ignoring key: ", key);
                     continue;
                 }
 
@@ -156,9 +255,14 @@ export default class StorageManager {
                 if (typeof targetValue === "object" && targetValue !== null && !Array.isArray(targetValue)) {
                     StorageManager.mergeSettings(targetValue, newValue, ignoredKeys);
                 }
-                // Primitive value or Array
+                // Array value: must also be an array
+                else if (Array.isArray(targetValue)) {
+                    if (Array.isArray(newValue)) {
+                        target[key] = newValue as any;
+                    }
+                }
+                // Primitive value
                 else {
-                    // Only apply if the saved value exists and matches the expected type
                     if (newValue !== undefined && typeof newValue === typeof targetValue) {
                         target[key] = newValue;
                     }

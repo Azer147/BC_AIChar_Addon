@@ -96,51 +96,59 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         const card = featureTuple.card;
         const content = featureTuple.contentArea;
 
-        // Masked API key input with Show/Hide toggle button
-        const apiWrapper = document.createElement("div");
-        apiWrapper.className = "aichar-form-group";
+        if (this.character.IsPlayer()) {
+            // Masked API key input with Show/Hide toggle button
+            const apiWrapper = document.createElement("div");
+            apiWrapper.className = "aichar-form-group";
 
-        const apiLabel = document.createElement("label");
-        apiLabel.className = "aichar-form-label";
-        apiLabel.innerText = "OpenRouter API Key";
-        apiLabel.appendChild(GuiHelper.createTooltip("Create one at openrouter.ai/keys. Stored locally only."));
+            const apiLabel = document.createElement("label");
+            apiLabel.className = "aichar-form-label";
+            apiLabel.innerText = "OpenRouter API Key";
+            apiLabel.appendChild(GuiHelper.createTooltip("Create one at openrouter.ai/keys. Stored strictly in this browser's localStorage (never sent to the Bondage Club server or shared with players)."));
 
-        const apiRow = document.createElement("div");
-        apiRow.style.display = "flex";
-        apiRow.style.gap = "0.5em";
-        apiRow.style.alignItems = "center";
+            const apiRow = document.createElement("div");
+            apiRow.style.display = "flex";
+            apiRow.style.gap = "0.5em";
+            apiRow.style.alignItems = "center";
 
-        const apiInput = document.createElement("input");
-        apiInput.id = "aichar-ai-apikey";
-        apiInput.className = "aichar-form-input";
-        apiInput.type = "password";
-        apiInput.value = this.settings.apiKey;
-        apiInput.style.flex = "1";
-        apiInput.addEventListener("change", () => {
-            this.settings.apiKey = apiInput.value.trim();
-            this.shouldSaveSetting = true;
-        });
+            const apiInput = document.createElement("input");
+            apiInput.id = "aichar-ai-apikey";
+            apiInput.className = "aichar-form-input";
+            apiInput.type = "password";
+            apiInput.value = this.settings.apiKey;
+            apiInput.style.flex = "1";
+            apiInput.addEventListener("change", () => {
+                this.settings.apiKey = apiInput.value.trim();
+                saveSettings(this.character);
+            });
 
-        const toggleBtn = document.createElement("button");
-        toggleBtn.className = "aichar-action-btn";
-        toggleBtn.type = "button";
-        toggleBtn.style.flex = "none";
-        toggleBtn.innerText = "Show";
-        toggleBtn.onclick = () => {
-            if (apiInput.type === "password") {
-                apiInput.type = "text";
-                toggleBtn.innerText = "Hide";
-            } else {
-                apiInput.type = "password";
-                toggleBtn.innerText = "Show";
-            }
-        };
+            const toggleBtn = document.createElement("button");
+            toggleBtn.className = "aichar-action-btn";
+            toggleBtn.type = "button";
+            toggleBtn.style.flex = "none";
+            toggleBtn.innerText = "Show";
+            toggleBtn.onclick = () => {
+                if (apiInput.type === "password") {
+                    apiInput.type = "text";
+                    toggleBtn.innerText = "Hide";
+                } else {
+                    apiInput.type = "password";
+                    toggleBtn.innerText = "Show";
+                }
+            };
 
-        apiRow.appendChild(apiInput);
-        apiRow.appendChild(toggleBtn);
-        apiWrapper.appendChild(apiLabel);
-        apiWrapper.appendChild(apiRow);
-        content.appendChild(apiWrapper);
+            apiRow.appendChild(apiInput);
+            apiRow.appendChild(toggleBtn);
+            apiWrapper.appendChild(apiLabel);
+            apiWrapper.appendChild(apiRow);
+            content.appendChild(apiWrapper);
+        } else {
+            const remoteKeyNote = document.createElement("div");
+            remoteKeyNote.style.fontSize = "0.88em";
+            remoteKeyNote.style.color = "var(--aichar-text-muted)";
+            remoteKeyNote.innerText = `OpenRouter API Key is stored privately by ${this.character.Name} and is never shared or editable remotely.`;
+            content.appendChild(remoteKeyNote);
+        }
 
         const FIELD_MODEL: GuiFormField = {
             html_id: "aichar-ai-model",

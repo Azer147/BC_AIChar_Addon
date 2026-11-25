@@ -5,7 +5,6 @@ import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/CharacterWrapper";
 import ModuleManager from "@/utility/ModuleManager";
 import { AiCharacterModule } from "@/modules/AiCharacterModule";
-import StorageManager from "@/utility/StorageManager";
 import { getNameOrNickname } from "@/utility/utility";
 
 export default class GuiDashboardView extends GuiViewBase {
@@ -24,42 +23,61 @@ export default class GuiDashboardView extends GuiViewBase {
     }
 
     public update() {
-        const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+        const isLocal = this.character.IsPlayer();
 
         if (this.missingConfigBanner && this.settings) {
-            const missingKeyOrModel = !this.settings.apiKey || !this.settings.model;
-            this.missingConfigBanner.style.display = missingKeyOrModel ? "flex" : "none";
+            const missingSetup = isLocal
+                ? (!this.settings.apiKey || !this.settings.model)
+                : !this.settings.model;
+            this.missingConfigBanner.style.display = missingSetup ? "flex" : "none";
         }
 
         if (this.statusDisplay) {
-            if (!ai) {
-                this.statusDisplay.innerText = "AiCharacterModule not loaded.";
+            if (!isLocal) {
+                if (!this.settings) {
+                    this.statusDisplay.innerText = "Remote AI settings not available.";
+                } else {
+                    const active = this.settings.characters.find(c => c.id === this.settings!.activeCharacterId);
+                    const lines = [
+                        `Target:    ${getNameOrNickname(this.character)} (#${this.character.MemberNumber}) [Remote]`,
+                        `State:     ${this.settings.enable ? "Enabled" : "Paused / Disabled"}`,
+                        `Persona:   ${active?.name ?? this.settings.activeCharacterId}`,
+                        `Model:     ${this.settings.model || "(Not set)"}`,
+                        `Idle:      ${this.settings.idleEnabled ? `On (${this.settings.idleIntervalSeconds}s)` : "Off"} | Follow-Ups: ${this.settings.followUpEnabled !== false ? "On" : "Off"}`,
+                    ];
+                    this.statusDisplay.innerText = lines.join("\n");
+                }
             } else {
-                const s = ai.getDebugStatus();
-                const stateLabel = !s.enabled
-                    ? "Paused / Disabled"
-                    : s.isGenerating
-                        ? "Thinking / Generating..."
-                        : s.hasPendingFollowUp
-                            ? `Follow-Up scheduled (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`
-                            : s.pendingCount > 0
-                                ? `Debouncing (${s.pendingCount} queued)`
-                                : "Ready / Listening";
-                const totalCachePct = s.totalPromptTokens > 0
-                    ? Math.round((s.totalCachedTokens / s.totalPromptTokens) * 100)
-                    : 0;
-                const idleLabel = s.idleEnabled
-                    ? `On (${s.idleSecondsElapsed}s / ${s.idleIntervalSeconds}s)`
-                    : "Off";
+                const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                if (!ai) {
+                    this.statusDisplay.innerText = "AiCharacterModule not loaded.";
+                } else {
+                    const s = ai.getDebugStatus();
+                    const stateLabel = !s.enabled
+                        ? "Paused / Disabled"
+                        : s.isGenerating
+                            ? "Thinking / Generating..."
+                            : s.hasPendingFollowUp
+                                ? `Follow-Up scheduled (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`
+                                : s.pendingCount > 0
+                                    ? `Debouncing (${s.pendingCount} queued)`
+                                    : "Ready / Listening";
+                    const totalCachePct = s.totalPromptTokens > 0
+                        ? Math.round((s.totalCachedTokens / s.totalPromptTokens) * 100)
+                        : 0;
+                    const idleLabel = s.idleEnabled
+                        ? `On (${s.idleSecondsElapsed}s / ${s.idleIntervalSeconds}s)`
+                        : "Off";
 
-                const lines = [
-                    `State:     ${stateLabel}`,
-                    `Room:      ${s.roomName ?? "(Not in room)"} (${s.actionableTargetCount} other player${s.actionableTargetCount === 1 ? "" : "s"})`,
-                    `Memory:    ${s.historyLength} msgs in context | ${s.sessionTurns} turns logged`,
-                    `Idle:      ${idleLabel} | Follow-Ups: ${s.followUpEnabled ? "On" : "Off"} (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`,
-                    `Tokens:    in ${s.totalPromptTokens} (${totalCachePct}% cached) | out ${s.totalCompletionTokens}`,
-                ];
-                this.statusDisplay.innerText = lines.join("\n");
+                    const lines = [
+                        `State:     ${stateLabel}`,
+                        `Room:      ${s.roomName ?? "(Not in room)"} (${s.actionableTargetCount} other player${s.actionableTargetCount === 1 ? "" : "s"})`,
+                        `Memory:    ${s.historyLength} msgs in context | ${s.sessionTurns} turns logged`,
+                        `Idle:      ${idleLabel} | Follow-Ups: ${s.followUpEnabled ? "On" : "Off"} (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`,
+                        `Tokens:    in ${s.totalPromptTokens} (${totalCachePct}% cached) | out ${s.totalCompletionTokens}`,
+                    ];
+                    this.statusDisplay.innerText = lines.join("\n");
+                }
             }
         }
 
@@ -115,7 +133,9 @@ export default class GuiDashboardView extends GuiViewBase {
         banner.style.gap = "0.8em";
 
         const msg = document.createElement("span");
-        msg.innerText = "OpenRouter API Key or Model ID is not configured yet.";
+        msg.innerText = this.character.IsPlayer()
+            ? "OpenRouter API Key (stored in this browser only) or Model ID is not configured yet."
+            : "Model ID is not configured yet for this character.";
         msg.style.fontSize = "0.92em";
 
         const goBtn = document.createElement("button");
@@ -154,7 +174,7 @@ export default class GuiDashboardView extends GuiViewBase {
             this.personaPreviewElem.innerText = "";
             return;
         }
-        const nick = active.nicknameTitle?.trim() ? `"${active.nicknameTitle.trim()} <Name>"` : "Unchanged";
+        const nick = active.nicknameTitle?.trim() ? `"${active.nicknameTitle.trim()}"` : "Unchanged";
         const outfit = active.wardrobeOutfit?.trim() ? `"${active.wardrobeOutfit.trim()}"` : "No changes";
         this.personaPreviewElem.innerText = `Persona overrides when AI is ON — Nickname: ${nick} | Outfit: ${outfit}`;
     }
@@ -175,8 +195,10 @@ export default class GuiDashboardView extends GuiViewBase {
             onChange: (value: boolean) => {
                 settings.enable = value;
                 saveSettings(this.character);
-                ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
-                GuiMainView.refreshHeaderBadge();
+                if (this.character.IsPlayer()) {
+                    ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.syncPersonaOverrides();
+                }
+                GuiMainView.refreshHeaderBadge(this.character);
                 this.update();
             }
         };
@@ -191,10 +213,12 @@ export default class GuiDashboardView extends GuiViewBase {
                 if (settings.activeCharacterId !== value) {
                     settings.activeCharacterId = value;
                     saveSettings(this.character);
-                    const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
-                    ai?.clearSessionHistory();
-                    ai?.syncPersonaOverrides();
-                    GuiMainView.refreshHeaderBadge();
+                    if (this.character.IsPlayer()) {
+                        const ai = ModuleManager.getModule<AiCharacterModule>("AiCharacterModule");
+                        ai?.clearSessionHistory();
+                        ai?.syncPersonaOverrides();
+                    }
+                    GuiMainView.refreshHeaderBadge(this.character);
                     this.update();
                 }
             }
@@ -210,34 +234,42 @@ export default class GuiDashboardView extends GuiViewBase {
         this.updatePersonaPreview();
         card.appendChild(preview);
 
-        const clearBtn = document.createElement("button");
-        clearBtn.className = "aichar-action-btn";
-        clearBtn.innerText = "Clear Memory";
-        clearBtn.onclick = () => {
-            ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.clearSessionHistory();
-            this.update();
-        };
-
-        const idleBtn = document.createElement("button");
-        idleBtn.className = "aichar-main-btn";
-        idleBtn.innerText = "Force Idle Tick";
-        idleBtn.onclick = () => {
-            ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.debugTriggerIdleTick();
-            this.update();
-        };
-
         const personasBtn = document.createElement("button");
         personasBtn.className = "aichar-action-btn";
         personasBtn.innerText = "Edit Personas";
         personasBtn.onclick = () => GuiMainView.navigateTo(this.character, "Personas");
 
-        const debugBtn = document.createElement("button");
-        debugBtn.className = "aichar-action-btn";
-        debugBtn.innerText = "Open Debug";
-        debugBtn.onclick = () => GuiMainView.navigateTo(this.character, "Debug");
+        if (this.character.IsPlayer()) {
+            const clearBtn = document.createElement("button");
+            clearBtn.className = "aichar-action-btn";
+            clearBtn.innerText = "Clear Memory";
+            clearBtn.onclick = () => {
+                ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.clearSessionHistory();
+                this.update();
+            };
 
-        card.appendChild(GuiHelper.createTwoElemRow(clearBtn, idleBtn));
-        card.appendChild(GuiHelper.createTwoElemRow(personasBtn, debugBtn));
+            const idleBtn = document.createElement("button");
+            idleBtn.className = "aichar-main-btn";
+            idleBtn.innerText = "Force Idle Tick";
+            idleBtn.onclick = () => {
+                ModuleManager.getModule<AiCharacterModule>("AiCharacterModule")?.debugTriggerIdleTick();
+                this.update();
+            };
+
+            const debugBtn = document.createElement("button");
+            debugBtn.className = "aichar-action-btn";
+            debugBtn.innerText = "Open Debug";
+            debugBtn.onclick = () => GuiMainView.navigateTo(this.character, "Debug");
+
+            card.appendChild(GuiHelper.createTwoElemRow(clearBtn, idleBtn));
+            card.appendChild(GuiHelper.createTwoElemRow(personasBtn, debugBtn));
+        } else {
+            const rulesBtn = document.createElement("button");
+            rulesBtn.className = "aichar-action-btn";
+            rulesBtn.innerText = "AI Rules & Model";
+            rulesBtn.onclick = () => GuiMainView.navigateTo(this.character, "AI Rules & Connection");
+            card.appendChild(GuiHelper.createTwoElemRow(personasBtn, rulesBtn));
+        }
 
         return card;
     }
@@ -258,7 +290,7 @@ export default class GuiDashboardView extends GuiViewBase {
                 default_value: initial,
                 onChange: (value: boolean) => {
                     setter(value);
-                    StorageManager.saveSettings();
+                    saveSettings(this.character);
                 }
             });
 
@@ -310,7 +342,7 @@ export default class GuiDashboardView extends GuiViewBase {
         this.allowedPlayersContainer.appendChild(modeDesc);
 
         const roomOthers = (typeof ChatRoomCharacter !== "undefined" ? ChatRoomCharacter : [])
-            .filter(C => C.MemberNumber !== undefined && C.MemberNumber !== Player.MemberNumber);
+            .filter(C => C.MemberNumber !== undefined && C.MemberNumber !== this.character.MemberNumber);
 
         if (roomOthers.length === 0) {
             const emptyRoom = document.createElement("div");
@@ -339,7 +371,7 @@ export default class GuiDashboardView extends GuiViewBase {
                     } else {
                         settings.allowedPlayers.push({ memberNumber: memNum, memberName: getNameOrNickname(C) });
                     }
-                    StorageManager.saveSettings();
+                    saveSettings(this.character);
                     this.renderAllowedPlayersPicker(settings);
                 };
 
@@ -368,7 +400,7 @@ export default class GuiDashboardView extends GuiViewBase {
             removeBtn.onclick = () => {
                 const idx = settings.allowedPlayers.findIndex(x => x.memberNumber === p.memberNumber);
                 if (idx !== -1) settings.allowedPlayers.splice(idx, 1);
-                StorageManager.saveSettings();
+                saveSettings(this.character);
                 this.renderAllowedPlayersPicker(settings);
             };
 
@@ -385,7 +417,7 @@ export default class GuiDashboardView extends GuiViewBase {
             clearAllBtn.innerText = "Clear Whitelist (React to Everyone)";
             clearAllBtn.onclick = () => {
                 settings.allowedPlayers = [];
-                StorageManager.saveSettings();
+                saveSettings(this.character);
                 this.renderAllowedPlayersPicker(settings);
             };
             this.allowedPlayersContainer.appendChild(clearAllBtn);

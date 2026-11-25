@@ -2043,13 +2043,74 @@ function getBcAssetText(key: string, fallback: string): string {
     return text.trim() || fallback;
 }
 
+function getExtendedItemData(item: Item): TypedItemData | ModularItemData | VibratingItemData | undefined {
+    const key = `${item.Asset.Group.Name}${item.Asset.Name}`;
+    if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined") {
+        return TypedItemDataLookup[key];
+    }
+    if (item.Asset.Archetype === "modular" && typeof ModularItemDataLookup !== "undefined") {
+        return ModularItemDataLookup[key];
+    }
+    if (item.Asset.Archetype === "vibrating" && typeof VibratorModeDataLookup !== "undefined") {
+        return VibratorModeDataLookup[key];
+    }
+    return undefined;
+}
+
+const PUNISH_LEVEL_LABELS: Record<number, string> = {
+    0: "Off",
+    1: "Low",
+    2: "Medium",
+    3: "High",
+};
+
+const BOOLEAN_PUNISH_PROPS = new Set([
+    "PunishActivity",
+    "PunishOrgasm",
+    "PunishStandup",
+    "PunishStruggle",
+    "PunishStruggleOther",
+]);
+
+const LEVEL_PUNISH_PROPS = new Set([
+    "AutoPunish",
+    "PunishSpeech",
+    "PunishProhibitedSpeech",
+    "PunishRequiredSpeech",
+]);
+
+function summarizeItemPunishmentRules(item: Item): string | undefined {
+    const itemData = getExtendedItemData(item);
+    const editable = geEditablePropertyInBaseline(itemData?.baselineProperty);
+    if (editable.length === 0) return undefined;
+
+    const prop = item.Property ?? {};
+    const active: string[] = [];
+    for (const key of editable) {
+        const val = getItemPropertyValueFromObject(prop, key);
+        if (BOOLEAN_PUNISH_PROPS.has(key) && val === true) {
+            active.push(`${key}=On`);
+        } else if (LEVEL_PUNISH_PROPS.has(key) && typeof val === "number" && val > 0) {
+            active.push(`${key}=${PUNISH_LEVEL_LABELS[val] ?? val}`);
+        }
+    }
+    if (typeof prop.PunishRequiredSpeechWord === "string" && prop.PunishRequiredSpeechWord.trim() && (prop.PunishRequiredSpeech ?? 0) > 0) {
+        active.push(`RequiredWord="${prop.PunishRequiredSpeechWord.trim()}"`);
+    }
+    if (typeof prop.PunishProhibitedSpeechWords === "string" && prop.PunishProhibitedSpeechWords.trim() && (prop.PunishProhibitedSpeech ?? 0) > 0) {
+        active.push(`ProhibitedWords="${prop.PunishProhibitedSpeechWords.trim()}"`);
+    }
+    return active.length > 0 ? active.join(", ") : "none active";
+}
+
 /**
- * Returns a human-readable summary of the currently selected options on an extended item
- * (resolving BC's AssetTextGet labels instead of opaque codes like c0/a1).
+ * Returns a human-readable summary of the currently selected options and punishment rules
+ * on an extended item (resolving BC's AssetTextGet labels instead of opaque codes like c0/a1).
  */
 export function getExtendedItemDisplaySummary(item: Item): string | undefined {
     if (!item.Asset?.Extended) return undefined;
     const key = `${item.Asset.Group.Name}${item.Asset.Name}`;
+    const summaryParts: string[] = [];
 
     if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined" && typeof TypedItemFindPreviousOption === "function") {
         const typedData = TypedItemDataLookup[key];
@@ -2057,7 +2118,7 @@ export function getExtendedItemDisplaySummary(item: Item): string | undefined {
             const opt = TypedItemFindPreviousOption(typedData, item);
             if (opt?.Name) {
                 const prefix = typedData.dialogPrefix?.option ?? `${key}`;
-                return getBcAssetText(`${prefix}${opt.Name}`, opt.Name);
+                summaryParts.push(getBcAssetText(`${prefix}${opt.Name}`, opt.Name));
             }
         }
     }
@@ -2068,32 +2129,36 @@ export function getExtendedItemDisplaySummary(item: Item): string | undefined {
             const indices = ModularItemParseCurrent(modData, item.Property?.TypeRecord ?? null);
             const modPrefix = modData.dialogPrefix?.module ?? `${key}Module`;
             const optPrefix = modData.dialogPrefix?.option ?? `${key}Option`;
-            const parts: string[] = [];
             for (let i = 0; i < modData.modules.length; i++) {
                 const mod = modData.modules[i];
                 const opt = mod?.Options?.[indices[i]];
                 if (mod && opt?.Name) {
                     const modLabel = getBcAssetText(`${modPrefix}${mod.Name}`, mod.Name);
                     const optLabel = getBcAssetText(`${optPrefix}${opt.Name}`, opt.Name);
-                    parts.push(`${modLabel}=${optLabel}`);
+                    summaryParts.push(`${modLabel}=${optLabel}`);
                 }
             }
-            if (parts.length > 0) return parts.join(", ");
         }
     }
 
-    return undefined;
+    const rulesSummary = summarizeItemPunishmentRules(item);
+    if (rulesSummary) {
+        summaryParts.push(`Rules: ${rulesSummary}`);
+    }
+
+    return summaryParts.length > 0 ? summaryParts.join("; ") : undefined;
 }
 
 /**
- * Lists all allowed human-readable modules and options on an extended item so the AI can
- * pick exact settings for complex modular/typed items.
+ * Lists all allowed human-readable modules, options, and punishment rules on an extended item
+ * so the AI can pick exact settings for complex modular/typed items.
  */
 export function getExtendedItemAvailableOptionsText(target: Character, item: Item): string | undefined {
     if (!item.Asset?.Extended) return undefined;
     const slot = item.Asset.Group.Name as AssetGroupItemName;
     const key = `${slot}${item.Asset.Name}`;
     const itemLabel = item.Asset.Description || item.Asset.Name;
+    const lines: string[] = [];
 
     if (item.Asset.Archetype === "typed" && typeof TypedItemDataLookup !== "undefined") {
         const typedData = TypedItemDataLookup[key];
@@ -2104,7 +2169,7 @@ export function getExtendedItemAvailableOptionsText(target: Character, item: Ite
                     !checkImpossibleOption(target, slot, o.Property?.Block))
                 .map(o => getBcAssetText(`${prefix}${o.Name}`, o.Name));
             if (opts.length > 0) {
-                return `Available options for ${itemLabel}: ${opts.join(", ")}`;
+                lines.push(`Available options for ${itemLabel}: ${opts.join(", ")}`);
             }
         }
     }
@@ -2114,7 +2179,7 @@ export function getExtendedItemAvailableOptionsText(target: Character, item: Ite
         if (modData?.modules) {
             const modPrefix = modData.dialogPrefix?.module ?? `${key}Module`;
             const optPrefix = modData.dialogPrefix?.option ?? `${key}Option`;
-            const lines: string[] = [`Available modules & options for ${itemLabel}:`];
+            lines.push(`Available modules & options for ${itemLabel}:`);
             for (const mod of modData.modules) {
                 if (!mod?.Options) continue;
                 const modLabel = getBcAssetText(`${modPrefix}${mod.Name}`, mod.Name);
@@ -2125,11 +2190,126 @@ export function getExtendedItemAvailableOptionsText(target: Character, item: Ite
                     lines.push(`- ${modLabel}: ${opts.join(" | ")}`);
                 }
             }
-            if (lines.length > 1) return lines.join("\n");
         }
     }
 
-    return undefined;
+    const itemData = getExtendedItemData(item);
+    const editable = geEditablePropertyInBaseline(itemData?.baselineProperty);
+    if (editable.length > 0) {
+        const ruleDescriptions = editable.map(prop =>
+            BOOLEAN_PUNISH_PROPS.has(prop) ? `${prop} (on/off)` : `${prop} (off/low/medium/high)`
+        );
+        if (itemData?.baselineProperty && "PunishRequiredSpeechWord" in itemData.baselineProperty) {
+            ruleDescriptions.push("PunishRequiredSpeechWord (<word>)");
+        }
+        if (itemData?.baselineProperty && "PunishProhibitedSpeechWords" in itemData.baselineProperty) {
+            ruleDescriptions.push("PunishProhibitedSpeechWords (<words>)");
+        }
+        lines.push(`Configurable punishment rules: ${ruleDescriptions.join(", ")}`);
+    }
+
+    return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+const PUNISH_PROPERTY_ALIASES: { prop: string; patterns: RegExp[] }[] = [
+    { prop: "PunishStruggleOther", patterns: [/punish\s*struggle\s*other/i, /struggle\s*other/i] },
+    { prop: "PunishStruggle", patterns: [/punish\s*struggle/i, /\bstruggle\b/i] },
+    { prop: "PunishOrgasm", patterns: [/punish\s*orgasm/i, /\borgasm\b/i, /\bclimax\b/i] },
+    { prop: "PunishStandup", patterns: [/punish\s*stand\s*up/i, /\bstand\s*up\b/i, /\bstandup\b/i] },
+    { prop: "PunishActivity", patterns: [/punish\s*activit/i, /\bactivit/i] },
+    { prop: "PunishProhibitedSpeech", patterns: [/punish\s*prohibited/i, /prohibited\s*(?:speech|word)/i, /forbidden\s*word/i] },
+    { prop: "PunishRequiredSpeech", patterns: [/punish\s*required/i, /required\s*(?:speech|word)/i, /mandatory\s*word/i] },
+    { prop: "PunishSpeech", patterns: [/punish\s*speech/i, /\bspeech\b/i, /\btalk(?:ing)?\b/i] },
+    { prop: "AutoPunish", patterns: [/auto\s*punish/i, /\bautopunish\b/i] },
+];
+
+function applyPunishmentClauses(
+    target: Character,
+    item: Item,
+    clauses: string[]
+): { applied: string[]; remainingClauses: string[] } {
+    const itemData = getExtendedItemData(item);
+    const baseline = itemData?.baselineProperty;
+    const editable = geEditablePropertyInBaseline(baseline);
+    if (!baseline || editable.length === 0) {
+        return { applied: [], remainingClauses: clauses };
+    }
+
+    const applied: string[] = [];
+    const remainingClauses: string[] = [];
+    const prevProp: ItemProperties = item.Property ? CommonCloneDeep(item.Property) : {};
+    const nextProp: ItemProperties = item.Property ? CommonCloneDeep(item.Property) : {};
+
+    for (const clause of clauses) {
+        const sepIdx = clause.search(/[:=]/);
+        const keyPart = sepIdx >= 0 ? clause.slice(0, sepIdx).trim() : clause.trim();
+        const valPart = sepIdx >= 0 ? clause.slice(sepIdx + 1).trim() : clause.trim();
+        const valLower = valPart.toLowerCase();
+
+        // Check word-list properties first (PunishRequiredSpeechWord / PunishProhibitedSpeechWords)
+        if (sepIdx >= 0 && /required.*word/i.test(keyPart) && "PunishRequiredSpeechWord" in baseline) {
+            const word = valPart.replace(/^["']|["']$/g, "").trim();
+            nextProp.PunishRequiredSpeechWord = word;
+            if (word && !nextProp.PunishRequiredSpeech && editable.includes("PunishRequiredSpeech")) {
+                nextProp.PunishRequiredSpeech = 2;
+            }
+            applied.push(`PunishRequiredSpeechWord="${word}"`);
+            continue;
+        }
+        if (sepIdx >= 0 && /prohibited.*word|forbidden.*word/i.test(keyPart) && "PunishProhibitedSpeechWords" in baseline) {
+            const words = valPart.replace(/^["']|["']$/g, "").trim();
+            nextProp.PunishProhibitedSpeechWords = words;
+            if (words && !nextProp.PunishProhibitedSpeech && editable.includes("PunishProhibitedSpeech")) {
+                nextProp.PunishProhibitedSpeech = 2;
+            }
+            applied.push(`PunishProhibitedSpeechWords="${words}"`);
+            continue;
+        }
+
+        // Match against editable punishment properties
+        const matchedAlias = PUNISH_PROPERTY_ALIASES.find(a =>
+            editable.includes(a.prop) && a.patterns.some(rx => rx.test(keyPart))
+        );
+
+        if (!matchedAlias) {
+            remainingClauses.push(clause);
+            continue;
+        }
+
+        const propName = matchedAlias.prop;
+        if (BOOLEAN_PUNISH_PROPS.has(propName)) {
+            const isOff = /\b(off|false|disable|disabled|no|0)\b/i.test(valLower);
+            const val = !isOff;
+            setItemPropertyValue(nextProp, propName, val);
+            applied.push(`${propName}=${val ? "On" : "Off"}`);
+        } else if (LEVEL_PUNISH_PROPS.has(propName)) {
+            let lvl: 0 | 1 | 2 | 3 = 2;
+            if (/\b(off|none|false|disable|disabled|0)\b/i.test(valLower)) lvl = 0;
+            else if (/\b(low|light|mild|1)\b/i.test(valLower)) lvl = 1;
+            else if (/\b(high|max|maximum|strict|heavy|3)\b/i.test(valLower)) lvl = 3;
+            else if (/\b(medium|med|normal|on|true|enable|enabled|2)\b/i.test(valLower)) lvl = 2;
+            setItemPropertyValue(nextProp, propName, lvl);
+            applied.push(`${propName}=${PUNISH_LEVEL_LABELS[lvl]}`);
+        }
+    }
+
+    if (applied.length > 0) {
+        if (typeof ExtendedItemSetProperty === "function") {
+            try {
+                ExtendedItemSetProperty(target, item, prevProp, nextProp, true, true);
+            } catch {
+                item.Property = nextProp;
+                CharacterRefresh(target);
+                ChatRoomCharacterUpdate(target);
+            }
+        } else {
+            item.Property = nextProp;
+            CharacterRefresh(target);
+            ChatRoomCharacterUpdate(target);
+        }
+    }
+
+    return { applied, remainingClauses };
 }
 
 function scoreExtendedOptionMatch(
@@ -2228,6 +2408,21 @@ export function configureWornItem(
 
     const settingTokens = settingLower.split(/[^a-z0-9]+/).filter(t => t.length >= 2);
 
+    // 0. Check for editable punishment rules (AutoPunish, PunishStruggle, PunishOrgasm, PunishSpeech, etc.)
+    const rawClauses = settingClean.split(/[,;]+/).map(c => c.trim()).filter(Boolean);
+    const punishResult = applyPunishmentClauses(target, item, rawClauses);
+    if (punishResult.applied.length > 0 && punishResult.remainingClauses.length === 0) {
+        return {
+            success: true,
+            itemName: itemLabel,
+            appliedConfig: punishResult.applied.join(", "),
+        };
+    }
+
+    const optionSettingClean = punishResult.remainingClauses.join(", ") || settingClean;
+    const optionSettingLower = optionSettingClean.toLowerCase();
+    const optionSettingTokens = optionSettingLower.split(/[^a-z0-9]+/).filter(t => t.length >= 2);
+
     // 1. Vibrating items
     if (item.Asset.Archetype === "vibrating" && typeof VibratorModeDataLookup !== "undefined" && typeof VibratorModeSetOptionByName === "function") {
         const vData = VibratorModeDataLookup[lookupKey];
@@ -2236,7 +2431,7 @@ export function configureWornItem(
             let bestScore = 0;
             for (const opt of vData.options) {
                 if (InventoryBlockedOrLimited(target, item, `${vData.name}${opt.Property?.TypeRecord?.[vData.name] ?? ""}`)) continue;
-                const score = scoreExtendedOptionMatch(opt.Name, opt.Name, opt.Property?.Effect, settingLower, settingTokens);
+                const score = scoreExtendedOptionMatch(opt.Name, opt.Name, opt.Property?.Effect, optionSettingLower, optionSettingTokens);
                 if (score > bestScore) {
                     bestScore = score;
                     bestOpt = opt;
@@ -2246,7 +2441,8 @@ export function configureWornItem(
                 VibratorModeSetOptionByName(target, item, bestOpt.Name);
                 CharacterRefresh(target);
                 ChatRoomCharacterUpdate(target);
-                return { success: true, itemName: itemLabel, appliedConfig: bestOpt.Name };
+                const parts = [...punishResult.applied, bestOpt.Name];
+                return { success: true, itemName: itemLabel, appliedConfig: parts.join(", ") };
             }
         }
     }
@@ -2265,7 +2461,7 @@ export function configureWornItem(
                 if (InventoryBlockedOrLimited(target, item, typeKey)) continue;
                 if (checkImpossibleOption(target, slot, opt.Property?.Block)) continue;
                 const displayLabel = getBcAssetText(`${prefix}${opt.Name}`, opt.Name);
-                const score = scoreExtendedOptionMatch(opt.Name, displayLabel, opt.Property?.Effect, settingLower, settingTokens);
+                const score = scoreExtendedOptionMatch(opt.Name, displayLabel, opt.Property?.Effect, optionSettingLower, optionSettingTokens);
                 if (score > bestScore) {
                     bestScore = score;
                     bestOpt = opt;
@@ -2275,7 +2471,12 @@ export function configureWornItem(
             if (bestOpt) {
                 ExtendedItemSetOption(typedData, target, item, bestOpt, prevOpt, true, true);
                 const appliedLabel = getBcAssetText(`${prefix}${bestOpt.Name}`, bestOpt.Name);
-                return { success: true, itemName: itemLabel, appliedConfig: appliedLabel };
+                const parts = [...punishResult.applied, appliedLabel];
+                return { success: true, itemName: itemLabel, appliedConfig: parts.join(", ") };
+            }
+
+            if (punishResult.applied.length > 0) {
+                return { success: true, itemName: itemLabel, appliedConfig: punishResult.applied.join(", ") };
             }
 
             const avail = getExtendedItemAvailableOptionsText(target, item);
@@ -2294,7 +2495,7 @@ export function configureWornItem(
             const modPrefix = modData.dialogPrefix?.module ?? `${lookupKey}Module`;
             const optPrefix = modData.dialogPrefix?.option ?? `${lookupKey}Option`;
 
-            const clauses = settingClean.split(/[,;]+/).map(c => c.trim()).filter(Boolean);
+            const clauses = punishResult.remainingClauses.length > 0 ? punishResult.remainingClauses : [settingClean];
             const pendingUpdates: { mod: ModularItemModule; prevOpt: ModularItemOption; newOpt: ModularItemOption; modLabel: string; optLabel: string }[] = [];
             const selectedModKeys = new Set<string>();
 
@@ -2308,8 +2509,6 @@ export function configureWornItem(
 
                 const currentIndices = ModularItemParseCurrent(modData, item.Property?.TypeRecord ?? null);
 
-                // Find best matching (module, option) across all modules for this clause
-                // (or update multiple modules when clause is a broad intent like "strict"/"tight")
                 const isBroadIntent = !hasExplicitMod && /\b(strict|tight|heavy|loose|light|open)\b/i.test(clause);
 
                 let bestSingle: { mod: ModularItemModule; prevOpt: ModularItemOption; newOpt: ModularItemOption; modLabel: string; optLabel: string; score: number } | undefined;
@@ -2361,7 +2560,7 @@ export function configureWornItem(
             }
 
             if (pendingUpdates.length > 0) {
-                const changedLabels: string[] = [];
+                const changedLabels: string[] = [...punishResult.applied];
                 for (let i = 0; i < pendingUpdates.length; i++) {
                     const u = pendingUpdates[i];
                     const isLast = i === pendingUpdates.length - 1;
@@ -2371,6 +2570,10 @@ export function configureWornItem(
                 return { success: true, itemName: itemLabel, appliedConfig: changedLabels.join(", ") };
             }
 
+            if (punishResult.applied.length > 0) {
+                return { success: true, itemName: itemLabel, appliedConfig: punishResult.applied.join(", ") };
+            }
+
             const avail = getExtendedItemAvailableOptionsText(target, item);
             return {
                 success: false,
@@ -2378,6 +2581,10 @@ export function configureWornItem(
                 reason: `No module/option on ${itemLabel} matched "${settingClean}".\n${avail ?? ""}`.trim(),
             };
         }
+    }
+
+    if (punishResult.applied.length > 0) {
+        return { success: true, itemName: itemLabel, appliedConfig: punishResult.applied.join(", ") };
     }
 
     return { success: false, itemName: itemLabel, reason: `${itemLabel}'s extended type is not directly configurable.` };

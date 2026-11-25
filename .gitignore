@@ -1,3 +1,6 @@
 node_modules/
 dist/
+API_KEY.txt
+*.json:Zone.Identifier
+bc_ai_session_*.json
 

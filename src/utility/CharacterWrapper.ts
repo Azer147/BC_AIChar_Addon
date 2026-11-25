@@ -22,9 +22,10 @@ export function getCharacterRemoteAccessSettings(C: OtherCharacter | PlayerChara
     if (C.AIChar && C.AIChar.RemoteAccessSettings) return C.AIChar.RemoteAccessSettings;
     return undefined;
 }
-// Player-only: the AI connection (API key/model/prompt) is never synced to or from other characters.
+// Returns local Player AI settings, or the synced sanitized AI settings of another character.
 export function getCharacterAiCharacterSettings(C: OtherCharacter | PlayerCharacter): AiCharacterSettings | undefined {
     if (C.IsPlayer()) return StorageManager.getAiCharacterSettings();
+    if (C.AIChar && C.AIChar.AiCharacterModule) return C.AIChar.AiCharacterModule;
     return undefined;
 }
 export function saveSettings(C: OtherCharacter | PlayerCharacter) {
@@ -32,7 +33,13 @@ export function saveSettings(C: OtherCharacter | PlayerCharacter) {
         StorageManager.saveSettings();
     }
     else if (C.AIChar && C.MemberNumber) {
-        RemoteModule.requestApplyOtherCharacterSettings(C.MemberNumber, C.AIChar);
+        // Strip private local-only fields before pushing changes to another character
+        const sanitized = JSON.parse(JSON.stringify(C.AIChar)) as any;
+        if (sanitized?.AiCharacterModule) {
+            delete sanitized.AiCharacterModule.apiKey;
+            delete sanitized.AiCharacterModule.personaBackup;
+        }
+        RemoteModule.requestApplyOtherCharacterSettings(C.MemberNumber, sanitized);
     }
 }
 

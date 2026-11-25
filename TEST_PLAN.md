@@ -7,7 +7,7 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
 ## Phase 0 — Setup & Pre-Flight (0 API calls)
 - [ ] Start local dev server (`npm run serve`) or load the built `dist/bundle.js`.
 - [ ] In **General Settings**: set OpenRouter API key, model, active persona (`Tester` or `Dom`), and enable AI.
-- [ ] In **AI Character**: click **Reset Default Presets** (verify all 11 built-in presets load and any custom personas remain). Enable **AI can equip & lock** and **AI can unlock & remove**.
+- [ ] In **Personas**: click **Reset Default Presets** (verify all 11 built-in presets load and any custom personas remain). Enable **AI can equip & lock** and **AI can unlock & remove**.
 - [ ] Enter a private 2-person test room (you + test alt/partner).
 - [ ] Open **Debug → Live `[CURRENT ROOM STATE]` Preview**:
   - Shows `Room: <Name> — <Description>`, ownership (if any), both characters, poses, and worn items as `[SlotName] Item Name [Flags]`.
@@ -63,7 +63,9 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
   - Actually updates intensity/mode in BC via `VibratorModeSetOptionByName` / `ExtendedItemSetOption` (persists after refresh) and updates `[CURRENT ROOM STATE]`.
 - [ ] Equip a shock collar and ask: `"Set the shock level to high and shock me."`
   - `[CURRENT ROOM STATE]` shows `[Shockable: High]` and `triggerShock` fires in BC.
-- [ ] **Configure Worn Extended Item (`configure_item`):** Equip a configurable restraint (e.g. armbinder, chastity belt, gag, blindfold) → ask `"Tighten/close it"` or `"Loosen/open it"` → `configure_item` updates its extended setting and `[Config: ...]` updates in `[CURRENT ROOM STATE]`.
+- [ ] **Configure Worn Extended Item & Punishment Rules (`configure_item`):**
+  - Equip a configurable restraint (e.g. modular chastity belt, armbinder suit, gag, blindfold) → ask `"Tighten/close it"` or `"List its options and adjust them"` → `configure_item` updates its extended setting and `[Config: ...]` updates in `[CURRENT ROOM STATE]`.
+  - Equip a **Futuristic Training Belt** or **Shock Collar** → ask `"Enable struggle and orgasm punishment and set speech punishment to high"` → `[Config: ... Rules: ...]` updates and BC enforces the rules.
 - [ ] **Struggling & Escape (`attempt_escape`):**
   - Put an unlocked light restraint (e.g. rope/cuffs) on the AI and ask `"Try to struggle out of it"` → AI invokes `attempt_escape`, makes realistic BC difficulty-based progress, and slips free when reaching 100%.
   - Lock a restraint on the AI with a `PasswordPadlock` and a solvable hint → give a clue or ask it to guess → AI uses `attempt_escape(item, password_guess)` to unlock it fairly.
@@ -99,11 +101,16 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
   - Ask for continuous intimate stimulation or switch to **Latex & Doll Collector Dom** → AI uses `follow_up: true` / `[[CONTINUE]]` to automatically take 8s-spaced follow-up turns (capped at 10 beats, visible in Debug → `Follow-Ups`), and stops immediately if you send a message.
 - [ ] **Quick `/aichar` Commands:** Test `/aichar off`, `/aichar on`, `/aichar persona`, `/aichar persona headmistress`, `/aichar idle on`, `/aichar idle off`, `/aichar clear`.
   - Colored local confirmation messages; switching persona auto-clears AI history.
-- [ ] **Persona Nickname Title & Outfit:**
-  - In **AI Character**, set a **Nickname Title** (e.g. `Mistress`) and select a **Persona Outfit (Wardrobe)** on a persona.
-  - Turn AI **ON** → nickname changes to `<Title> <Original Nickname/Name>` and Wardrobe outfit loads automatically.
-  - Switch to a persona without a title/outfit → reverts to original nickname (or empty) and original clothes.
-  - Turn AI **OFF** (or `/aichar off`) while on a persona with title/outfit → reverts nickname and original clothes.
+- [ ] **Persona Nickname & Outfit:**
+  - In **Personas**, set a **Persona Nickname** (e.g. `Mistress Aze`) and select a **Persona Outfit (Wardrobe)** on a persona.
+  - Turn AI **ON** → nickname changes to that exact nickname (max 20 chars) and Wardrobe outfit loads automatically.
+  - Switch to a persona without a nickname/outfit → reverts to original nickname (or empty) and original clothes.
+  - Turn AI **OFF** (or `/aichar off`) while on a persona with nickname/outfit → reverts nickname and original clothes.
   - Delete/rename the assigned Wardrobe slot in BC and reopen **AI Character** (or switch to it) → falls back cleanly to `No changes`.
 - [ ] **Room Change Reset:** Leave room and join another → `Memory: 0 messages in context`, room name updated, stripped-clothes snapshot cleared.
-- [ ] **Rolling Scene Summary:** Run a long conversation (>24 messages) → check **Debug → Live `[CURRENT ROOM STATE]` Preview** for `[SCENE SUMMARY SO FAR]` above `[CURRENT ROOM STATE]`.
+- [ ] **Rolling Scene Summary:** Run a long conversation (>48 messages) → check **Debug → Live `[CURRENT ROOM STATE]` Preview** for `[SCENE SUMMARY SO FAR]` above `[CURRENT ROOM STATE]`.
+- [ ] **Remote AI Setup & Control:**
+  - On Account A (AI bot): in **Remote Access Settings**, enable **Allow Remote Access**, set **Configure & Control AI Settings** to `Owner` (or add Account B to Owner/Mistress list).
+  - On Account B: open Account A via **Remote Access Settings → Open Another Character's AI Settings** or `/aichar <Account A Name>`.
+  - Verify **Dashboard**, **Personas**, and **AI Rules & Connection** appear on Account B, with Account A's OpenRouter API key hidden/uneditable and Wardrobe outfit read-only.
+  - Remotely change Account A's active persona, prompt, allowed actions, and turn AI ON/OFF → verify Account A persists changes, syncs persona nickname/outfit, does not overwrite `apiKey`, and blocks unauthorized Account C from modifying AI or Remote Access settings.
