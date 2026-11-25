@@ -44,6 +44,15 @@ import {
     stripCharacter,
     unlockWornItems,
 } from "@/utility/ItemUtility";
+import {
+    applyBcxCurseChanges,
+    applyBcxRuleChanges,
+    BcxRuleChangeInput,
+    inspectBcxTarget,
+    isBcxLoaded,
+    MAX_BCX_CHANGES_PER_ROUND,
+    refreshRoomBcxCache,
+} from "@/utility/BcxClient";
 
 // Keep only the last N messages as conversation context, to bound token usage.
 const MAX_HISTORY_MESSAGES = 48;
@@ -81,6 +90,9 @@ const LOAD_WARDROBE_TOOL_NAME = "load_wardrobe_outfit";
 const DRESS_OUTFIT_TOOL_NAME = "dress_outfit";
 const INTERACT_DEVICE_TOOL_NAME = "interact_device";
 const PERFORM_ACTION_TOOL_NAME = "perform_action";
+const BCX_INSPECT_TOOL_NAME = "bcx_inspect";
+const BCX_MANAGE_RULES_TOOL_NAME = "bcx_manage_rules";
+const BCX_MANAGE_CURSES_TOOL_NAME = "bcx_manage_curses";
 
 // Fixed context/rules prepended to every request, ahead of the user-configured character prompt.
 // Kept 100% static across turns (no dynamic room state here) to maximize prompt caching on OpenRouter/DeepSeek.
@@ -90,7 +102,7 @@ const BASE_SYSTEM_PROMPT =
     "- Stay in character: speak, react, and emote naturally as the persona below.\n" +
     "- AI disclosure: never claim to be human or deny being an AI if directly asked. Only disclose when genuinely asked; do not volunteer it unprompted or break character with moralizing disclaimers.\n\n" +
     "# Chat Style & Grounding\n" +
-    "- Keep replies concise and readable: 1-2 short lines (under ~40 words total), never a dense wall of text. Put a standalone *emote* on its own line in 3rd-person verb-first form without repeating your name or 'I' (e.g. *smirks softly*, not *Name smirks* or *I smirk*), and put spoken dialogue on its own line.\n" +
+    "- Keep replies concise and readable: 1-3 short lines (under ~60 words total), never a dense wall of text. Put a standalone *emote* on its own line in 3rd-person verb-first form without repeating your name or 'I' (e.g. *smirks softly*, not *Name smirks* or *I smirk*), and put spoken dialogue on its own line.\n" +
     "- Keep scenes active turn-by-turn: never tell another player to passively 'wait' or sit idle for X minutes — use interactive prompts, choices, questions, counting, or escalating actions instead.\n" +
     "- Real safewords (e.g. \"red\" or explicit out-of-character stop requests) always override the scene immediately: stop and unlock/release without negotiation. In-character reluctance or protest while playing along is part of the roleplay, not a real limit.\n" +
     "- When [CURRENT ROOM STATE] is attached to the latest message, treat it and any tool results as ground truth. Never invent or narrate restraints, locks, poses, or effects that aren't actually present.";
@@ -575,6 +587,9 @@ export class AiCharacterModule extends ModuleBase {
         };
 
         try {
+            if (this.settings.allowedActions.bcx === true && isBcxLoaded()) {
+                await refreshRoomBcxCache(this.getActionableTargets(false).slice(0, 4));
+            }
             const tools = this.buildToolDefinitions();
             const systemPrompt = this.buildSystemPrompt(tools.length > 0);
             const roomState = buildAppearanceSummary(this.settings, senderMemberNumber);
@@ -614,6 +629,7 @@ export class AiCharacterModule extends ModuleBase {
             let finalChat: string | undefined;
             let fallbackContent: string | undefined;
             let toolRequestedFollowUp = false;
+            const bcxBudget = { remaining: MAX_BCX_CHANGES_PER_ROUND };
 
             for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 const allowToolsThisRound = round < MAX_TOOL_ROUNDS;
@@ -650,7 +666,7 @@ export class AiCharacterModule extends ModuleBase {
                     if (call.arguments?.follow_up === true) {
                         toolRequestedFollowUp = true;
                     }
-                    const execResult = this.executeAiAction(call);
+                    const execResult = await this.executeAiAction(call, bcxBudget);
                     const outcomes = execResult.outcomes;
                     const roomText = outcomes.length > 0 ? outcomes.join("\n") : "Action completed.";
                     const toolText = execResult.toolNote ? `${roomText}\n${execResult.toolNote}` : roomText;
@@ -1225,6 +1241,124 @@ export class AiCharacterModule extends ModuleBase {
             });
         }
 
+        // 9. BCX tools (opt-in via allowedActions.bcx when BCX is loaded, using BCX ModAPI only)
+        if (this.settings.allowedActions.bcx === true && isBcxLoaded()) {
+            tools.push({
+                type: "function",
+                function: {
+                    name: BCX_INSPECT_TOOL_NAME,
+                    description:
+                        `Inspect BCX rules/curses on a target character${selfNote} via BCX's official ModAPI, OR list valid BCX rule IDs (\`category: 'available_rules'\`). ` +
+                        "Silent inspection (never posts to chat).",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            category: {
+                                type: "string",
+                                enum: ["all", "rules", "curses", "available_rules"],
+                                description: "'all', 'rules', 'curses', or 'available_rules' to list valid BCX rule IDs.",
+                            },
+                            filter: {
+                                type: "string",
+                                description: "Optional search keyword to narrow rule IDs (e.g. 'speech', 'ban', 'orgasm', 'block').",
+                            },
+                        },
+                        required: ["target", "category"],
+                    },
+                },
+            });
+
+            tools.push({
+                type: "function",
+                function: {
+                    name: BCX_MANAGE_RULES_TOOL_NAME,
+                    description:
+                        `Create, enable, update, disable, or delete BCX rules on a character${selfNote} via BCX's ModAPI (respects BCX permissions/limits). ` +
+                        `Max ${MAX_BCX_CHANGES_PER_ROUND} rule/curse changes total per turn. ` +
+                        "For speech word rules (`speech_ban_words`, `speech_mandatory_words`), pass `words: [...]`.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            action: {
+                                type: "string",
+                                enum: ["enable", "disable", "remove"],
+                                description: "'enable' creates/activates rules and applies options; 'disable' turns them off; 'remove' deletes them.",
+                            },
+                            rules: {
+                                type: "array",
+                                description: `Up to ${MAX_BCX_CHANGES_PER_ROUND} rule updates.`,
+                                items: {
+                                    type: "object",
+                                    properties: {
+                                        rule: {
+                                            type: "string",
+                                            description: "BCX rule ID (e.g. 'speech_ban_words', 'speech_mandatory_words', 'speech_forbid_emotes', 'alt_control_orgasms', 'block_freeing_self'). Use `bcx_inspect(category='available_rules')` if unsure.",
+                                        },
+                                        enforce: { type: "boolean", description: "Whether BCX should enforce/block violations." },
+                                        log: { type: "boolean", description: "Whether BCX should log violations." },
+                                        timer_minutes: { type: "number", description: "Optional auto-expire timer in minutes." },
+                                        words: {
+                                            type: "array",
+                                            items: { type: "string" },
+                                            description: "Word list for `speech_ban_words` / `speech_mandatory_words` (and emote variants). Letters, spaces, and '*' wildcards only — no apostrophes, punctuation, or digits (e.g. use 'don*' instead of \"don't\").",
+                                        },
+                                        custom_data: {
+                                            type: "object",
+                                            description: "Optional BCX rule-specific customData fields to update.",
+                                        },
+                                    },
+                                    required: ["rule"],
+                                },
+                            },
+                        },
+                        required: ["target", "action", "rules"],
+                    },
+                },
+            });
+
+            tools.push({
+                type: "function",
+                function: {
+                    name: BCX_MANAGE_CURSES_TOOL_NAME,
+                    description:
+                        `Curse or lift BCX item curses on a character${selfNote} via BCX's ModAPI (respects BCX permissions/limits). ` +
+                        `Max ${MAX_BCX_CHANGES_PER_ROUND} rule/curse changes total per turn.`,
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            target: { type: "number", description: allTargetDesc, enum: allTargetEnum },
+                            action: {
+                                type: "string",
+                                enum: ["curse", "lift", "lift_all", "curse_batch"],
+                                description: "'curse' curses the currently worn item in slot(s) (or curses an empty slot to stay empty — equip items BEFORE cursing!); 'lift' lifts curse on slot(s); 'lift_all' lifts all curses; 'curse_batch' curses worn items/clothes/body.",
+                            },
+                            slots: {
+                                type: "array",
+                                items: { type: "string" },
+                                description: "For 'curse'/'lift': BC slot names (e.g. ['ItemArms', 'ItemMouth']).",
+                            },
+                            curse_properties: {
+                                type: "boolean",
+                                description: "For 'curse': whether to also lock item properties.",
+                            },
+                            batch_mode: {
+                                type: "string",
+                                enum: ["items", "clothes", "body"],
+                                description: "For 'curse_batch': which category to curse.",
+                            },
+                            including_empty: {
+                                type: "boolean",
+                                description: "For 'curse_batch': whether to curse empty slots too.",
+                            },
+                        },
+                        required: ["target", "action"],
+                    },
+                },
+            });
+        }
+
         return tools;
     }
 
@@ -1238,7 +1372,10 @@ export class AiCharacterModule extends ModuleBase {
     }
 
     // Executes one tool call and returns structured outcomes + optional LLM-only status note + whether to broadcast via sendAction.
-    private executeAiAction(call: OpenRouterToolCall): { outcomes: string[]; toolNote?: string; broadcastToRoom: boolean } {
+    private async executeAiAction(
+        call: OpenRouterToolCall,
+        bcxBudget: { remaining: number }
+    ): Promise<{ outcomes: string[]; toolNote?: string; broadcastToRoom: boolean }> {
         if (call.name === SET_EXPRESSION_TOOL_NAME) {
             const mood = typeof call.arguments?.mood === "string" ? (call.arguments.mood as FacialMoodName) : undefined;
             const rawBlush = typeof call.arguments?.blush === "string" ? call.arguments.blush : undefined;
@@ -1558,6 +1695,90 @@ export class AiCharacterModule extends ModuleBase {
             return { outcomes: [res.description], broadcastToRoom: !res.activityRan };
         }
 
+        if (call.name === BCX_INSPECT_TOOL_NAME) {
+            if (this.settings.allowedActions.bcx !== true || !isBcxLoaded()) {
+                return { outcomes: ["BCX control is disabled or BCX is not loaded."], broadcastToRoom: false };
+            }
+            const rawCat = typeof call.arguments?.category === "string" ? call.arguments.category : "all";
+            const category = (["all", "rules", "curses", "available_rules"].includes(rawCat) ? rawCat : "all") as any;
+            const filter = typeof call.arguments?.filter === "string" ? call.arguments.filter : undefined;
+            const res = await inspectBcxTarget(target, category, filter);
+            return { outcomes: [res.summary], broadcastToRoom: false };
+        }
+
+        if (call.name === BCX_MANAGE_RULES_TOOL_NAME) {
+            if (this.settings.allowedActions.bcx !== true || !isBcxLoaded()) {
+                return { outcomes: ["BCX control is disabled or BCX is not loaded."], broadcastToRoom: false };
+            }
+            const rawAction = typeof call.arguments?.action === "string" ? call.arguments.action : "enable";
+            const action = (["enable", "disable", "remove"].includes(rawAction) ? rawAction : "enable") as "enable" | "disable" | "remove";
+            const rawRules: any[] = Array.isArray(call.arguments?.rules) ? call.arguments.rules : [];
+            const rules: BcxRuleChangeInput[] = rawRules
+                .filter(r => r && typeof r.rule === "string")
+                .map(r => ({
+                    rule: r.rule,
+                    enforce: typeof r.enforce === "boolean" ? r.enforce : undefined,
+                    log: typeof r.log === "boolean" ? r.log : undefined,
+                    timer_minutes: typeof r.timer_minutes === "number" ? r.timer_minutes : undefined,
+                    words: Array.isArray(r.words) ? r.words.map(String) : undefined,
+                    custom_data: r.custom_data && typeof r.custom_data === "object" ? r.custom_data : undefined,
+                }));
+            const res = await applyBcxRuleChanges(target, action, rules, bcxBudget.remaining);
+            bcxBudget.remaining = Math.max(0, bcxBudget.remaining - res.changesUsed);
+
+            const outcomes: string[] = [];
+            if (res.applied.length > 0) {
+                outcomes.push(`*${actorName} updated BCX rules on ${targetName}: ${res.applied.join(", ")}.*`);
+            }
+            for (const fail of res.failed) {
+                outcomes.push(`(BCX rule error: ${fail})`);
+            }
+            if (res.truncated) {
+                outcomes.push(`(Capped at ${MAX_BCX_CHANGES_PER_ROUND} BCX rule/item changes per round.)`);
+            }
+            return {
+                outcomes: outcomes.length > 0 ? outcomes : ["No BCX rules were changed."],
+                broadcastToRoom: false,
+            };
+        }
+
+        if (call.name === BCX_MANAGE_CURSES_TOOL_NAME) {
+            if (this.settings.allowedActions.bcx !== true || !isBcxLoaded()) {
+                return { outcomes: ["BCX control is disabled or BCX is not loaded."], broadcastToRoom: false };
+            }
+            const rawAction = typeof call.arguments?.action === "string" ? call.arguments.action : "curse";
+            const action = (["curse", "lift", "lift_all", "curse_batch"].includes(rawAction) ? rawAction : "curse") as "curse" | "lift" | "lift_all" | "curse_batch";
+            const slots = Array.isArray(call.arguments?.slots) ? call.arguments.slots.map(String) : undefined;
+            const curseProperties = typeof call.arguments?.curse_properties === "boolean" ? call.arguments.curse_properties : undefined;
+            const batchMode = (typeof call.arguments?.batch_mode === "string" && ["items", "clothes", "body"].includes(call.arguments.batch_mode))
+                ? (call.arguments.batch_mode as "items" | "clothes" | "body")
+                : undefined;
+            const includingEmpty = call.arguments?.including_empty === true;
+
+            const res = await applyBcxCurseChanges(
+                target,
+                action,
+                { slots, curseProperties, batchMode, includingEmpty },
+                bcxBudget.remaining
+            );
+            bcxBudget.remaining = Math.max(0, bcxBudget.remaining - res.changesUsed);
+
+            const outcomes: string[] = [];
+            if (res.applied.length > 0) {
+                outcomes.push(`*${actorName} updated BCX curses on ${targetName}: ${res.applied.join(", ")}.*`);
+            }
+            for (const fail of res.failed) {
+                outcomes.push(`(BCX curse error: ${fail})`);
+            }
+            if (res.truncated) {
+                outcomes.push(`(Capped at ${MAX_BCX_CHANGES_PER_ROUND} BCX rule/item changes per round.)`);
+            }
+            return {
+                outcomes: outcomes.length > 0 ? outcomes : ["No BCX curses were changed."],
+                broadcastToRoom: false,
+            };
+        }
+
         console.warn("AIChar: AI tool call used an unknown tool name: ", call);
         return { outcomes: [`Unknown tool: ${call.name}`], broadcastToRoom: false };
     }
@@ -1572,7 +1793,8 @@ export class AiCharacterModule extends ModuleBase {
         const allowSelfTarget = this.settings.allowedActions.selfTarget !== false;
         const allowWardrobe = this.settings.allowedActions.wardrobe === true && getNamedPlayerWardrobeSlots().length > 0;
         const allowDressOutfit = this.settings.allowedActions.dressOutfit === true;
-        const hasItemAwareness = this.settings.awareOfItems || allowRestrain || allowRemove;
+        const allowBcx = this.settings.allowedActions.bcx === true && isBcxLoaded();
+        const hasItemAwareness = this.settings.awareOfItems || allowRestrain || allowRemove || allowBcx;
 
         const mechanicsLines = [
             "# Bondage Club Mechanics",
@@ -1584,6 +1806,11 @@ export class AiCharacterModule extends ModuleBase {
             mechanicsLines.push(
                 "- Item blocking, layering, locks & punishment rules: Some restraints block other slots (e.g. chastity belts block vulva/butt toys; hoods can block mouth/eyes; armbinders block hands). Mouth restraints stack up to 3 layers, and `Furniture` items immobilize the target. Locked items (`[Locked: ...]`) must be unlocked before removal or `configure_item` changes: `MetalPadlock` stays until unlocked manually, `PasswordPadlock` shows a `Hint` and unlocks on the matching code, and `TimerPadlock` counts down (`min left`) and auto-unlocks on expiry. Active `[Config: ... Rules: ...]` on worn collars/belts (e.g. `RequiredWord`, `ProhibitedWords`, `PunishStruggle`, `PunishOrgasm`) enforce real BC punishments when triggered."
             );
+            if (isBcxLoaded()) {
+                mechanicsLines.push(
+                    "- BCX (Bondage Club Extended) addon: Characters showing `BCX: Installed` or `BCX: Loaded` in [CURRENT ROOM STATE] run the BCX addon, which enforces real game-level behavioral/speech rules (e.g. banning or requiring words in chat, blocking *emotes*, controlling orgasms, forbidding self-unlocking/wardrobe/leaving the room) and slot curses (cursed items or empty slots cannot be removed and automatically reapply)."
+                );
+            }
         }
 
         const devicePrefix = allowDevices
@@ -1605,7 +1832,9 @@ export class AiCharacterModule extends ModuleBase {
         if (hasTools) {
             const chainExample = allowRestrain
                 ? " (e.g. `configure_item(..., setting: 'list')` -> apply settings)"
-                : "";
+                : allowBcx
+                    ? " (e.g. `bcx_inspect(category: 'available_rules')` -> `bcx_manage_rules`)"
+                    : "";
             const toolLines = [
                 "# Actions & Tools",
                 "- Mechanical actions (using only the enabled JSON tools provided) MUST be performed via tool calls — describing an action in text alone does nothing in BC.",
@@ -1617,7 +1846,7 @@ export class AiCharacterModule extends ModuleBase {
             }
             if (allowRestrain) {
                 toolLines.push(
-                    "- For `equip_items`, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Use a shared `theme` so items match (or omit `theme` to match existing gear); use `hint` only for a specific style. Leave `locked: false` by default unless locking intentionally; when locking, choose the padlock that fits (`MetalPadlock` for manual/earned release, `PasswordPadlock` for a solvable code/riddle, or `TimerPadlock` for auto-expiring timed endurance).",
+                    "- For `equip_items`, list inner items (like vibrators) BEFORE outer blocking items (like chastity belts). Use a shared `theme` so items match (or omit `theme` to match existing gear); use `hint` only for a specific style. Leave `locked: false` by default unless locking intentionally.",
                     "- For `configure_item`, adjust `[Config: ...]` options or collar/belt `Rules:` on already-worn extended items; on unfamiliar modular/typed items (e.g. modular chastity belts, armbinder suits), call `setting: 'list'` silently first instead of guessing."
                 );
             }
@@ -1629,6 +1858,11 @@ export class AiCharacterModule extends ModuleBase {
                 if (allowWardrobe) outfitNotes.push("`load_wardrobe_outfit` switches YOUR OWN saved BC Wardrobe outfit");
                 if (allowDressOutfit) outfitNotes.push("`dress_outfit` dresses a target in freeform styled clothing and saves prior clothes for `strip_character(layer: 'restore')`");
                 toolLines.push(`- Clothing presets: ${outfitNotes.join("; ")}.`);
+            }
+            if (allowBcx) {
+                toolLines.push(
+                    `- BCX addon control (\`bcx_manage_rules\`, \`bcx_manage_curses\`, \`bcx_inspect\`): When a target has \`BCX: Installed\` (with \`Rules editable: yes\` / \`Curses editable: yes\` in [CURRENT ROOM STATE], or on yourself), apply BCX rules via \`bcx_manage_rules\` (e.g. \`speech_ban_words\` or \`speech_mandatory_words\` with \`words: [...]\`, \`speech_forbid_emotes\`, \`speech_doll_talk\`, \`alt_control_orgasms\`, \`block_freeing_self\`, \`block_leaving_room\`; call \`bcx_inspect(category: 'available_rules')\` for more IDs) and curse/lift slots via \`bcx_manage_curses\` (max ${MAX_BCX_CHANGES_PER_ROUND} changes per turn). Equip restraints BEFORE cursing a slot (cursing an empty slot forces it bare), never enable \`setting_forbid_safeword\` unless explicitly asked, and on any real safeword lift BCX curses (\`lift_all\`) and disable blocking BCX rules before removing items.`
+                );
             }
 
             const exprParts = ["Use `set_expression` to match your avatar's face and blush to strong emotions or reactions"];
@@ -1991,7 +2225,7 @@ export class AiCharacterModule extends ModuleBase {
         // Fold dropped dialogue turns into the rolling scene summary asynchronously (non-blocking).
         const droppedTextLines = dropped
             .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim().length > 0)
-            .map(m => `${m.role === "user" ? "Room" : getNameOrNickname(Player)}: ${m.content!.trim()}`);
+            .map(m => m.role === "user" ? m.content!.trim() : `${getNameOrNickname(Player)}: ${m.content!.trim()}`);
 
         if (droppedTextLines.length >= 2) {
             this.updateSceneSummary(droppedTextLines);

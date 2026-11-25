@@ -1,4 +1,5 @@
 import { isShockItem } from "./ItemUtility";
+import { getPlayerBcxActiveRuleIds, getPlayerBcxCursedSlots } from "./BcxClient";
 
 export enum ChatColor {
     Red = "#ff5555",
@@ -313,15 +314,11 @@ export function getBCXData(): any {
 
 // Copied from LSCG
 export function getBCXActiveCurseSlots(): AssetGroupName[] {
-	let bcxCurses = getBCXData()?.conditions?.curses?.conditions;
-	if (!bcxCurses) return [];
-	return (Object.keys(bcxCurses).filter(key => bcxCurses[key]?.active ?? false)) as AssetGroupName[];
+	return getPlayerBcxCursedSlots();
 }
 
 export function getBCXActiveRules(): string[] {
-	let bcxRules = getBCXData()?.conditions?.rules?.conditions;
-	if (!bcxRules) return [];
-	return (Object.keys(bcxRules).filter(key => bcxRules[key]?.active ?? false)) as string[];
+	return getPlayerBcxActiveRuleIds();
 }
 
 export function isLscgEffectsPreventOutfit(C: OtherCharacter | PlayerCharacter) {

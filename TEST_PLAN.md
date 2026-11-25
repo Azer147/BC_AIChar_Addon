@@ -114,3 +114,6 @@ Run these checks in Bondage Club with the **Debug** tab open (using DeepSeek V4 
   - On Account B: open Account A via **Remote Access Settings → Open Another Character's AI Settings** or `/aichar <Account A Name>`.
   - Verify **Dashboard**, **Personas**, and **AI Rules & Connection** appear on Account B, with Account A's OpenRouter API key hidden/uneditable and Wardrobe outfit read-only.
   - Remotely change Account A's active persona, prompt, allowed actions, and turn AI ON/OFF → verify Account A persists changes, syncs persona nickname/outfit, does not overwrite `apiKey`, and blocks unauthorized Account C from modifying AI or Remote Access settings.
+- [ ] **BCX Integration (Stage 1 Awareness & Stage 2 ModAPI Control):**
+  - With BCX loaded, verify `[CURRENT ROOM STATE]` shows `Player`'s active `BCX Active Curses` and `BCX Active Rules`.
+  - Enable **[BCX] AI can inspect & manage BCX rules and curses** in **AI Rules & Connection** → test `bcx_inspect`, `bcx_manage_rules` (e.g. `speech_ban_words` / `speech_mandatory_words`), and `bcx_manage_curses` on `Player` and an authorized BCX partner, and verify requests exceeding 10 rule/curse changes in one round are capped at 10.

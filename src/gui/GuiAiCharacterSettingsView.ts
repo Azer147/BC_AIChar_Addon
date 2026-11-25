@@ -2,6 +2,7 @@ import { GuiHelper, GuiFormField } from "./GuiHelper";
 import GuiViewBase from "./GuiViewBase";
 import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/CharacterWrapper";
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
+import { isBcxLoaded } from "@/utility/BcxClient";
 
 export class GuiAiCharacterSettingsView extends GuiViewBase {
     private shouldSaveSetting: boolean = false;
@@ -31,6 +32,7 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         ALLOW_SELF_TARGET_LABEL: "AI can target itself (self-pose, self-strip, self-equip, attempt_escape)",
         ALLOW_WARDROBE_LABEL: "AI can switch its own outfit using named BC Wardrobe slots",
         ALLOW_DRESS_OUTFIT_LABEL: "[EXPERIMENTAL] AI can dress characters in styled outfits",
+        ALLOW_BCX_LABEL: "[BCX] AI can inspect & manage BCX rules and curses (uses BCX API & permissions, max 10/round)",
         IDLE_TITLE: "Pacing: Follow-Up & Idle Behavior",
         FOLLOW_UP_ENABLED_LABEL: "Allow automatic follow-up turns for continuous actions (8s delay, max 10 beats)",
         IDLE_ENABLED_LABEL: "Allow AI to act on its own when the room is quiet",
@@ -237,6 +239,17 @@ export class GuiAiCharacterSettingsView extends GuiViewBase {
         content.appendChild(GuiHelper.createFormField(makeField("aichar-ai-allow-self-target", this.STRINGS.ALLOW_SELF_TARGET_LABEL, this.settings.allowedActions.selfTarget, v => this.settings.allowedActions.selfTarget = v)));
         content.appendChild(GuiHelper.createFormField(makeField("aichar-ai-allow-wardrobe", this.STRINGS.ALLOW_WARDROBE_LABEL, this.settings.allowedActions.wardrobe, v => this.settings.allowedActions.wardrobe = v)));
         content.appendChild(GuiHelper.createFormField(makeField("aichar-ai-allow-dress-outfit", this.STRINGS.ALLOW_DRESS_OUTFIT_LABEL, this.settings.allowedActions.dressOutfit, v => this.settings.allowedActions.dressOutfit = v)));
+        content.appendChild(GuiHelper.createFormField({
+            html_id: "aichar-ai-allow-bcx",
+            label: this.STRINGS.ALLOW_BCX_LABEL,
+            type: "checkbox",
+            disable: this.character.IsPlayer() && !isBcxLoaded(),
+            default_value: this.settings.allowedActions.bcx === true,
+            onChange: (value: boolean) => {
+                this.settings.allowedActions.bcx = value;
+                this.shouldSaveSetting = true;
+            }
+        }));
 
         return card;
     }

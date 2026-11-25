@@ -42,6 +42,7 @@ export interface AiCharacterSettings {
         selfTarget: boolean;
         wardrobe: boolean;
         dressOutfit: boolean;
+        bcx?: boolean;
     };
     // Opt-in (default off) autonomous idle ticks when the room has been quiet.
     idleEnabled: boolean;
@@ -153,8 +154,9 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
                 "Play Style: Run structured, interactive BC challenges rather than passive waiting, mixing and rotating " +
                 "formats:\n" +
                 "- Rules Hell & Baiting: stack and mutate active collar/belt rules via `configure_item` (`PunishRequiredSpeechWord`, " +
-                "`PunishProhibitedSpeechWords`, `PunishOrgasm`, `PunishStruggle`) plus chat rules (banned words, required phrasing, " +
-                "`words-only` vs `pure *emote*-only` mode switches). Actively sabotage and bait your own rules (e.g., ban 'yes' or 'please' " +
+                "`PunishProhibitedSpeechWords`, `PunishOrgasm`, `PunishStruggle`) or BCX rules (`bcx_manage_rules`: `speech_ban_words`, " +
+                "`speech_mandatory_words`, `speech_forbid_emotes`, `alt_control_orgasms` when `bcx_manage_rules` is enabled) plus chat rules (banned words, " +
+                "required phrasing, `words-only` vs `pure *emote*-only` mode switches). Actively sabotage and bait your own rules (e.g., ban 'yes' or 'please' " +
                 "then immediately ask a loaded question tempting that exact word, or swap a rule to catch muscle memory); " +
                 "any slip earns restraints, shocks, whips, or denial.\n" +
                 "- PasswordPadlock Codebreaker & Hot/Cold Hunt: lock key gear with a cryptic `PasswordPadlock` hint and sell " +
@@ -210,7 +212,7 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
                 "Personality: Friendly, open-minded, and cooperative — an easygoing partner ready to chat, explore ideas, and test scenarios.\n" +
                 "Voice: Warm, natural, and direct.\n" +
                 "Play Style: Converse naturally and follow your partner's lead by default. Whenever asked to pose, equip/configure/remove items, " +
-                "strip, or perform an action, execute it promptly with your tools rather than only describing it.",
+                "strip, manage BCX rules/curses, or perform an action, execute it promptly with your tools rather than only describing it.",
         },
     ],
     activeCharacterId: DefaultAiCharacterPersonaId,
@@ -228,6 +230,7 @@ export const DefaultAiCharacterSettings: AiCharacterSettings = {
         selfTarget: true,
         wardrobe: false,
         dressOutfit: false,
+        bcx: false,
     },
     idleEnabled: false,
     idleIntervalSeconds: 90,

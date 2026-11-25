@@ -6,6 +6,7 @@ import { getCharacterAiCharacterSettings, saveSettings } from "@/utility/Charact
 import ModuleManager from "@/utility/ModuleManager";
 import { AiCharacterModule } from "@/modules/AiCharacterModule";
 import { getNameOrNickname } from "@/utility/utility";
+import { isBcxLoaded } from "@/utility/BcxClient";
 
 export default class GuiDashboardView extends GuiViewBase {
     private settings?: AiCharacterSettings;
@@ -69,11 +70,15 @@ export default class GuiDashboardView extends GuiViewBase {
                         ? `On (${s.idleSecondsElapsed}s / ${s.idleIntervalSeconds}s)`
                         : "Off";
 
+                    const bcxStatus = isBcxLoaded()
+                        ? (this.settings?.allowedActions.bcx ? "Loaded (AI Control ON)" : "Loaded (AI Control OFF)")
+                        : "Not detected";
                     const lines = [
                         `State:     ${stateLabel}`,
                         `Room:      ${s.roomName ?? "(Not in room)"} (${s.actionableTargetCount} other player${s.actionableTargetCount === 1 ? "" : "s"})`,
                         `Memory:    ${s.historyLength} msgs in context | ${s.sessionTurns} turns logged`,
                         `Idle:      ${idleLabel} | Follow-Ups: ${s.followUpEnabled ? "On" : "Off"} (${s.consecutiveFollowUps}/${s.maxConsecutiveFollowUps})`,
+                        `BCX:       ${bcxStatus}`,
                         `Tokens:    in ${s.totalPromptTokens} (${totalCachePct}% cached) | out ${s.totalCompletionTokens}`,
                     ];
                     this.statusDisplay.innerText = lines.join("\n");
@@ -305,6 +310,23 @@ export default class GuiDashboardView extends GuiViewBase {
         card.appendChild(GuiHelper.createTwoElemRow(
             makeToggle("aichar-dash-followup", "Follow-Up Turns (8s)", settings.followUpEnabled !== false, v => settings.followUpEnabled = v),
             makeToggle("aichar-dash-idle", "Autonomous Idle Ticks", settings.idleEnabled, v => settings.idleEnabled = v)
+        ));
+
+        const bcxAvailable = !this.character.IsPlayer() || isBcxLoaded();
+        card.appendChild(GuiHelper.createTwoElemRow(
+            GuiHelper.createFormField({
+                html_id: "aichar-dash-bcx",
+                label: bcxAvailable ? "BCX Rules & Curses" : "BCX Rules & Curses (BCX not detected)",
+                type: "checkbox",
+                disable: !bcxAvailable,
+                default_value: settings.allowedActions.bcx === true,
+                onChange: (value: boolean) => {
+                    settings.allowedActions.bcx = value;
+                    saveSettings(this.character);
+                    this.update();
+                }
+            }),
+            undefined
         ));
 
         return card;

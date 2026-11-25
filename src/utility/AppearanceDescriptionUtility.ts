@@ -6,6 +6,7 @@
 import { AiCharacterSettings } from "@/models/AiCharacterSettings";
 import { getExtendedItemDisplaySummary, ITEM_CATEGORIES, ItemCategoryName, isShockItem, isVibratorItem } from "@/utility/ItemUtility";
 import { getNameOrNickname, isBodyPart, isItem, isCharacterNakedAdv } from "@/utility/utility";
+import { getCharacterBcxRoomSummary, isBcxLoaded } from "@/utility/BcxClient";
 
 // Structural clothing groups that matter for physical description.
 const AWARE_CLOTHING_GROUPS: AssetGroupName[] = ["Cloth", "ClothLower", "Bra", "Panties", "Shoes"];
@@ -340,7 +341,12 @@ function describeObserverBrief(C: Character): string {
 }
 
 // Returns undefined if there's nothing to say for this character (both flags off, or no matching data).
-export function describeCharacterAppearance(C: Character, awareOfItems: boolean, awareOfClothes: boolean): string | undefined {
+export function describeCharacterAppearance(
+    C: Character,
+    awareOfItems: boolean,
+    awareOfClothes: boolean,
+    bcxControlEnabled: boolean = false
+): string | undefined {
     if (!awareOfItems && !awareOfClothes) return undefined;
 
     const lines: string[] = [];
@@ -393,6 +399,11 @@ export function describeCharacterAppearance(C: Character, awareOfItems: boolean,
     }
 
     if (awareOfItems) {
+        const bcxLines = getCharacterBcxRoomSummary(C, bcxControlEnabled);
+        for (const bcxLine of bcxLines) {
+            lines.push(bcxLine);
+        }
+
         const openCategories: string[] = [];
         for (const catName of Object.keys(ITEM_CATEGORIES) as ItemCategoryName[]) {
             if (catName === "Handheld") continue;
@@ -482,7 +493,8 @@ export function diffRoomItemSnapshots(prev: RoomItemSnapshot, next: RoomItemSnap
 // When item actions (restrain/removeItem) are enabled, item awareness is automatically included
 // so the AI always sees what is actually equipped before acting.
 export function buildAppearanceSummary(settings: AiCharacterSettings, activeSpeakerMemberNumber?: number): string | undefined {
-    const hasItemActions = settings.allowedActions.restrain || settings.allowedActions.removeItem;
+    const hasBcxAwareness = settings.allowedActions.bcx === true && isBcxLoaded();
+    const hasItemActions = settings.allowedActions.restrain || settings.allowedActions.removeItem || hasBcxAwareness;
     const awareOfItems = settings.awareOfItems || hasItemActions;
     const awareOfClothes = settings.awareOfClothes;
     if (!awareOfItems && !awareOfClothes) return undefined;
@@ -519,7 +531,7 @@ export function buildAppearanceSummary(settings: AiCharacterSettings, activeSpea
     }
 
     const blocks = primaryCharacters
-        .map(C => describeCharacterAppearance(C, awareOfItems, awareOfClothes))
+        .map(C => describeCharacterAppearance(C, awareOfItems, awareOfClothes, hasBcxAwareness))
         .filter((block): block is string => block !== undefined);
 
     if (blocks.length === 0 && observers.length === 0) return undefined;
